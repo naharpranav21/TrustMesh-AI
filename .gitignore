@@ -1,0 +1,39 @@
+# Node / Frontend
+node_modules/
+**/node_modules/
+**/dist/
+**/.vite/
+npm-debug.log*
+
+# Java / Maven / Spring Boot
+target/
+**/target/
+*.jar
+*.war
+*.log
+
+# Persistent Local H2 Database Files
+database/*.db
+database/*.trace.db
+backend/data/
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+
+# Environment Files
+.env
+.env.local
+.env.*.local
+
+# Python Agent Service
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
