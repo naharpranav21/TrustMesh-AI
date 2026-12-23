@@ -11,6 +11,10 @@ public record DatasetVersionResponse(
         String contributor,
         int assetCount,
         Instant createdAt,
-        List<DatasetAssetResponse> assets
+        List<DatasetAssetResponse> assets,
+        String sourceClaim,
+        String verificationStatus,
+        String verificationSummary,
+        List<CitationDto> citations
 ) {
 }

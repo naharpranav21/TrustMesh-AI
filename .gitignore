@@ -17,23 +17,29 @@ database/*.db
 database/*.trace.db
 backend/data/
 
-# OS & Editor Files
-.DS_Store
-Thumbs.db
-.idea/
-*.iml
-.vscode/
-*.swp
-*.swo
-
-# Environment Files
-.env
-.env.local
-.env.*.local
-
 # Python Agent Service
 .venv/
 **/.venv/
 __pycache__/
 **/__pycache__/
 *.pyc
+.pytest_cache/
+
+# OS & Editor Files
+.DS_Store
+**/.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/
+**/.vscode/
+*.swp
+*.swo
+
+# Environment Files (never commit API keys or secrets)
+.env
+**/.env
+.env.local
+**/.env.local
+.env.*.local
+**/.env.*.local

@@ -51,6 +51,21 @@ class AgentControllerTest {
         String approverToken = login("approver@aerovision.ai", "Password123!");
         String engineerToken = login("engineer@aerovision.ai", "Password123!");
 
+        // Off-topic prompt triggers guardrail cleanly
+        mockMvc.perform(post("/api/agent/chat")
+                        .header("Authorization", "Bearer " + approverToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "message": "Write me a pizza recipe for tonight",
+                                  "history": [],
+                                  "auto_execute": false
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.guardrail_triggered").value(true))
+                .andExpect(jsonPath("$.mode").value("guardrail-blocked"));
+
         mockMvc.perform(post("/api/agent/chat")
                         .header("Authorization", "Bearer " + approverToken)
                         .contentType(MediaType.APPLICATION_JSON)

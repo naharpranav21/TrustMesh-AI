@@ -7,6 +7,7 @@ import com.trustmesh.auth.repository.AppUserRepository;
 import com.trustmesh.auth.repository.OrganizationRepository;
 import com.trustmesh.crypto.CryptoUtils;
 import com.trustmesh.crypto.CryptoUtils.RsaKeyPairPem;
+import com.trustmesh.dataset.dto.CitationDto;
 import com.trustmesh.dataset.entity.Dataset;
 import com.trustmesh.dataset.entity.DatasetAsset;
 import com.trustmesh.dataset.entity.DatasetVersion;
@@ -22,10 +23,12 @@ import com.trustmesh.model.repository.ModelVersionRepository;
 import com.trustmesh.provenance.entity.SecurityIncident;
 import com.trustmesh.provenance.repository.SecurityIncidentRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -45,6 +48,10 @@ public class DataSeeder implements ApplicationRunner {
     private final ModelVersionRepository modelVersionRepository;
     private final InferenceLogRepository inferenceLogRepository;
     private final SecurityIncidentRepository securityIncidentRepository;
+    private final ObjectMapper objectMapper;
+
+    @Value("${trustmesh.seed.demo-telemetry:true}")
+    private boolean seedDemoTelemetry;
 
     @Override
     @Transactional
@@ -71,6 +78,22 @@ public class DataSeeder implements ApplicationRunner {
         AppUser aeroAdmin = createSeedUser(aeroOrg.getId(), "Aarav Sharma", "admin@aerovision.ai", passwordHash, Role.ORG_ADMIN, now);
         AppUser aeroEngineer = createSeedUser(aeroOrg.getId(), "Maya Chen", "engineer@aerovision.ai", passwordHash, Role.ML_ENGINEER, now);
         createSeedUser(aeroOrg.getId(), "Rohan Patel", "approver@aerovision.ai", passwordHash, Role.SECURITY_APPROVER, now);
+
+        RsaKeyPairPem medKeys = CryptoUtils.generateRsaKeyPair();
+        Organization medOrg = organizationRepository.save(Organization.builder()
+                .name("MedScan Diagnostics")
+                .slug("medscan-diagnostics")
+                .rsaPublicKey(medKeys.publicKeyPem())
+                .rsaPrivateKey(medKeys.privateKeyPem())
+                .createdAt(now.minus(4, ChronoUnit.DAYS))
+                .build());
+
+        AppUser medAdmin = createSeedUser(medOrg.getId(), "Dr. Elena Vance", "admin@medscan.io", passwordHash, Role.ORG_ADMIN, now);
+        createSeedUser(medOrg.getId(), "Marcus Reid", "approver@medscan.io", passwordHash, Role.SECURITY_APPROVER, now);
+
+        if (!seedDemoTelemetry) {
+            return;
+        }
 
         Dataset finRiskDataset = createSeedDataset(
                 aeroOrg.getId(),
@@ -271,18 +294,6 @@ public class DataSeeder implements ApplicationRunner {
         // =========================================================================
         // COMPANY 2: MedScan Diagnostics (Strictly isolated tenant)
         // =========================================================================
-        RsaKeyPairPem medKeys = CryptoUtils.generateRsaKeyPair();
-        Organization medOrg = organizationRepository.save(Organization.builder()
-                .name("MedScan Diagnostics")
-                .slug("medscan-diagnostics")
-                .rsaPublicKey(medKeys.publicKeyPem())
-                .rsaPrivateKey(medKeys.privateKeyPem())
-                .createdAt(now.minus(4, ChronoUnit.DAYS))
-                .build());
-
-        AppUser medAdmin = createSeedUser(medOrg.getId(), "Dr. Elena Vance", "admin@medscan.io", passwordHash, Role.ORG_ADMIN, now);
-        createSeedUser(medOrg.getId(), "Marcus Reid", "approver@medscan.io", passwordHash, Role.SECURITY_APPROVER, now);
-
         Dataset medDataset = createSeedDataset(
                 medOrg.getId(),
                 medAdmin.getId(),
@@ -366,6 +377,17 @@ public class DataSeeder implements ApplicationRunner {
                 .createdAt(timestamp)
                 .build();
 
+        List<CitationDto> citations = buildSeedCitations(name);
+        version.setSourceClaim(buildSeedClaim(name));
+        version.setVerificationStatus("AI_VERIFIED");
+        version.setVerificationSummary("Verified against trusted benchmarks ("
+                + String.join(", ", citations.stream().map(CitationDto::domain).toList()) + ").");
+        try {
+            version.setCitationsJson(objectMapper.writeValueAsString(citations));
+        } catch (Exception ignored) {
+            version.setCitationsJson("[]");
+        }
+
         List<String> assetHashes = fileNames.stream()
                 .map(fileName -> CryptoUtils.sha256((orgId + ":" + name + ":" + fileName).getBytes(StandardCharsets.UTF_8)))
                 .toList();
@@ -373,18 +395,48 @@ public class DataSeeder implements ApplicationRunner {
         for (int i = 0; i < fileNames.size(); i++) {
             String fileName = fileNames.get(i);
             String sha256 = assetHashes.get(i);
+            CitationDto citation = citations.get(i % citations.size());
             version.getAssets().add(DatasetAsset.builder()
                     .datasetVersion(version)
                     .fileName(fileName)
                     .sha256Hash(sha256)
                     .perceptualHash(sha256.substring(0, 16))
                     .fileSize(4096L + (i * 512L))
+                    .citationUrl(citation.url())
+                    .citationDomain(citation.domain())
                     .build());
         }
 
         version.setMerkleRoot(CryptoUtils.computeMerkleRoot(assetHashes));
         dataset.getVersions().add(version);
         return datasetRepository.save(dataset);
+    }
+
+    private String buildSeedClaim(String datasetName) {
+        String lowered = datasetName.toLowerCase();
+        if (lowered.contains("xray") || lowered.contains("chest")) {
+            return "Clinical chest radiography dataset validated against NIH NCBI and IEEE medical imaging guidelines";
+        }
+        if (lowered.contains("fin") || lowered.contains("risk")) {
+            return "Open government financial risk telemetry and IEEE fraud benchmark dataset";
+        }
+        return "Document OCR & vision benchmark sourced from IEEE Xplore, data.gov.in, and GeeksforGeeks";
+    }
+
+    private List<CitationDto> buildSeedCitations(String datasetName) {
+        String lowered = datasetName.toLowerCase();
+        if (lowered.contains("xray") || lowered.contains("chest")) {
+            return List.of(
+                    new CitationDto("NIH / NCBI Clinical Chest X-Ray Archive", "https://www.ncbi.nlm.nih.gov/", "ncbi.nlm.nih.gov"),
+                    new CitationDto("IEEE Transactions on Medical Imaging", "https://ieeexplore.ieee.org/", "ieeexplore.ieee.org"),
+                    new CitationDto("GeeksforGeeks Medical Computer Vision Guide", "https://www.geeksforgeeks.org/computer-vision/", "geeksforgeeks.org")
+            );
+        }
+        return List.of(
+                new CitationDto("Open Government Data (OGD) Platform India", "https://data.gov.in/", "data.gov.in"),
+                new CitationDto("IEEE Xplore Verified ML & Vision Benchmarks", "https://ieeexplore.ieee.org/", "ieeexplore.ieee.org"),
+                new CitationDto("GeeksforGeeks Dataset Validation Practices", "https://www.geeksforgeeks.org/machine-learning/", "geeksforgeeks.org")
+        );
     }
 
     private ModelVersion createSeedModelVersion(

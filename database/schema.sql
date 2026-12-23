@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS dataset_versions (
     version_tag VARCHAR(64) NOT NULL,
     merkle_root VARCHAR(64) NOT NULL,
     contributor VARCHAR(255) NOT NULL,
+    source_claim VARCHAR(1000),
+    verification_status VARCHAR(64),
+    verification_summary VARCHAR(1000),
+    citations_json VARCHAR(4000),
     created_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 
@@ -47,7 +51,9 @@ CREATE TABLE IF NOT EXISTS dataset_assets (
     file_name VARCHAR(255) NOT NULL,
     sha256_hash VARCHAR(64) NOT NULL,
     perceptual_hash VARCHAR(16) NOT NULL,
-    file_size BIGINT NOT NULL
+    file_size BIGINT NOT NULL,
+    citation_url VARCHAR(1000),
+    citation_domain VARCHAR(255)
 );
 
 CREATE TABLE IF NOT EXISTS ai_models (

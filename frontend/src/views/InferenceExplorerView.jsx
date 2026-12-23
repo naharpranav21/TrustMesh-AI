@@ -27,13 +27,13 @@ const EXPECTED_MODEL_HASH =
 
 function buildSimulationPresets(models) {
   const approvedModel =
-    models.find((m) => m.modelName === 'yolov8-traffic-detector') ??
-    models.find((m) => m.approvalStatus === 'APPROVED') ??
+    models.find((m) => (m.modelName ?? m.name) === 'yolov8-traffic-detector') ??
+    models.find((m) => (m.approvalStatus ?? m.status) === 'APPROVED') ??
     models[0]
   const mismatchTarget =
-    models.find((m) => m.approvalStatus === 'FLAGGED') ?? approvedModel
+    models.find((m) => (m.approvalStatus ?? m.status) === 'FLAGGED') ?? approvedModel
 
-  const trustedName = approvedModel?.modelName ?? 'yolov8-traffic-detector'
+  const trustedName = approvedModel?.modelName ?? approvedModel?.name ?? 'yolov8-traffic-detector'
   const trustedVersion = approvedModel?.versionTag ?? 'v1.0.0'
   const trustedHash =
     approvedModel?.sha256Fingerprint ?? approvedModel?.sha256 ?? EXPECTED_MODEL_HASH
@@ -68,7 +68,7 @@ function buildSimulationPresets(models) {
     {
       id: 'MODEL_MISMATCH',
       label: 'Swapped / Hacked AI File',
-      modelName: mismatchTarget?.modelName ?? 'yolov8-traffic-detector',
+      modelName: mismatchTarget?.modelName ?? mismatchTarget?.name ?? 'yolov8-traffic-detector',
       modelVersion: mismatchTarget?.versionTag ?? 'v1.0.0',
       prediction: 'APPROVE_TXN',
       confidence: 0.98,
@@ -163,7 +163,8 @@ const FALLBACK_INFERENCES = [
 
 function normalizeInferences(raw) {
   const list = Array.isArray(raw) ? raw : raw?.inferences ?? raw?.items
-  if (!Array.isArray(list) || list.length === 0) return FALLBACK_INFERENCES
+  if (!Array.isArray(list)) return FALLBACK_INFERENCES
+  if (list.length === 0) return []
 
   return list.map((item, idx) => ({
     id: item.id ?? item.inferenceId ?? `INF-${9000 + idx}`,
@@ -470,7 +471,7 @@ export default function InferenceExplorerView() {
   const { user } = useAuth()
   const isAuditor = user?.role === 'AUDITOR'
 
-  const [inferences, setInferences] = useState(FALLBACK_INFERENCES)
+  const [inferences, setInferences] = useState([])
   const [models, setModels] = useState([])
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [selectedInference, setSelectedInference] = useState(null)

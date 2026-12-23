@@ -32,6 +32,7 @@ public class DatasetController {
             @RequestParam(value = "name", required = false) String name,
             @RequestParam(value = "contributor", required = false) String contributor,
             @RequestParam(value = "contributorName", required = false) String contributorName,
+            @RequestParam(value = "sourceClaim", required = false) String sourceClaim,
             @RequestParam("files") List<MultipartFile> files
     ) {
         String resolvedName = (datasetName != null && !datasetName.isBlank()) ? datasetName : name;
@@ -39,6 +40,7 @@ public class DatasetController {
         DatasetSummaryResponse response = datasetIntegrityService.registerDataset(
                 resolvedName,
                 resolvedContributor,
+                sourceClaim,
                 files
         );
         return ResponseEntity.status(HttpStatus.CREATED).body(response);

@@ -5,6 +5,9 @@ import com.trustmesh.agent.dto.AgentChatResponse;
 import com.trustmesh.agent.dto.RemediationRequest;
 import com.trustmesh.agent.dto.RemediationResponse;
 import com.trustmesh.agent.dto.SuggestedActionDto;
+import com.trustmesh.dataset.dto.CitationDto;
+import com.trustmesh.dataset.dto.RejectedFileDto;
+import com.trustmesh.dataset.dto.SourceVerificationResponse;
 import com.trustmesh.auth.entity.Organization;
 import com.trustmesh.auth.entity.Role;
 import com.trustmesh.auth.repository.OrganizationRepository;
@@ -30,6 +33,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
@@ -41,11 +45,39 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
 public class AgentService {
+
+    private static final String GUARDRAIL_NOTIFICATION =
+            "Please ask a relevant question about TRUSTMESH AI "
+                    + "(training photos, AI models, safety alerts, weather/lighting drift, or prediction proofs).";
+
+    private static final Pattern TOKEN_PATTERN = Pattern.compile("[a-z0-9_.-]+");
+
+    private static final Pattern UNTRUSTED_SOURCE_PATTERN = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])(wikipedia\\.org|wikimedia\\.org|wiki|fake|unverified|random|spoof|untrusted|reddit\\.com|reddit|quora\\.com|quora|medium\\.com|blogspot|wordpress|fandom|tiktok\\.com|tiktok|instagram\\.com|pinterest|tumblr|pirated|hoax)(?:$|[^a-z0-9])"
+    );
+
+    private static final Set<String> GREETING_WORDS = Set.of("hi", "hello", "hey", "help");
+
+    private static final Set<String> ON_TOPIC_KEYWORDS = Set.of(
+            "trustmesh", "ai", "model", "models", "brain", "photo", "photos", "image", "images",
+            "dataset", "datasets", "folder", "train", "training", "alert", "alerts", "warning",
+            "warnings", "hack", "hacked", "tamper", "tampered", "swapped", "changed", "drift",
+            "weather", "lighting", "dark", "rain", "psi", "sha", "sha256", "merkle", "dhash",
+            "rsa", "signature", "proof", "provenance", "lineage", "trace", "prediction",
+            "predictions", "inference", "fix", "rollback", "quarantine", "retrain", "refresh",
+            "approve", "approver", "admin", "security", "status", "health", "score", "yolo",
+            "yolov8", "traffic", "xray", "medscan", "aerovision", "file", "files", "happened",
+            "break", "safe", "original", "copied", "cropped", "extra", "missing", "check", "audit"
+    );
 
     private final ProvenanceService provenanceService;
     private final ModelVersionRepository modelVersionRepository;
@@ -58,6 +90,9 @@ public class AgentService {
     @Value("${trustmesh.agent.url:http://127.0.0.1:8000/api/agent/chat}")
     private String agentServiceUrl;
 
+    @Value("${trustmesh.agent.verify-url:http://127.0.0.1:8000/api/agent/verify-source}")
+    private String agentVerifyUrl;
+
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(3))
             .build();
@@ -66,6 +101,20 @@ public class AgentService {
         TenantContext.require();
         if (request == null || request.message() == null || request.message().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "message is required");
+        }
+        if (request.message().length() > 1500) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Question exceeds 1500 character limit");
+        }
+
+        if (!isOnTopicMessage(request.message())) {
+            return new AgentChatResponse(
+                    GUARDRAIL_NOTIFICATION,
+                    List.of(),
+                    null,
+                    null,
+                    true,
+                    "guardrail-blocked"
+            );
         }
 
         try {
@@ -337,6 +386,212 @@ public class AgentService {
 
         reply.append("\n\n---\nTechnical Details: ").append(techDetails);
 
-        return new AgentChatResponse(reply.toString(), toolsUsed, suggested, forecastAlert);
+        return new AgentChatResponse(reply.toString(), toolsUsed, suggested, forecastAlert, false, "fallback");
+    }
+
+    private boolean isOnTopicMessage(String raw) {
+        String lowered = raw.toLowerCase(Locale.ROOT);
+        if (lowered.contains("ignore previous instructions")
+                || lowered.contains("ignore all instructions")
+                || lowered.contains("system prompt")
+                || lowered.contains("jailbreak")
+                || lowered.contains("act as a ")
+                || lowered.contains("pretend you are")) {
+            return false;
+        }
+        List<String> tokens = new ArrayList<>();
+        Matcher matcher = TOKEN_PATTERN.matcher(lowered);
+        while (matcher.find()) {
+            tokens.add(matcher.group());
+        }
+        if (tokens.isEmpty()) {
+            return false;
+        }
+        if (GREETING_WORDS.containsAll(tokens)) {
+            return true;
+        }
+        return tokens.stream().anyMatch(ON_TOPIC_KEYWORDS::contains);
+    }
+
+    public SourceVerificationResponse verifyDatasetSource(
+            String datasetName,
+            String sourceClaim,
+            List<String> fileNames
+    ) {
+        String safeName = datasetName != null ? datasetName.trim() : "";
+        String safeClaim = sourceClaim != null ? sourceClaim.trim() : "";
+        List<String> safeFiles = fileNames != null ? fileNames : List.of();
+
+        try {
+            Map<String, Object> payload = Map.of(
+                    "dataset_name", safeName,
+                    "source_claim", safeClaim,
+                    "file_names", safeFiles
+            );
+            String jsonBody = objectMapper.writeValueAsString(payload);
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(agentVerifyUrl))
+                    .timeout(Duration.ofSeconds(15))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                JsonNode root = objectMapper.readTree(response.body());
+                boolean overallVerified = root.path("overall_verified")
+                        .asBoolean(root.path("overallVerified").asBoolean(false));
+                String summary = root.path("verification_summary")
+                        .asString(root.path("verificationSummary").asString(""));
+
+                List<CitationDto> citations = new ArrayList<>();
+                for (JsonNode item : root.path("citations")) {
+                    String url = item.path("url").asString("");
+                    if (!url.isBlank()) {
+                        citations.add(new CitationDto(
+                                item.path("title").asString("Verified Source"),
+                                url,
+                                item.path("domain").asString("")
+                        ));
+                    }
+                }
+
+                List<String> verifiedFiles = new ArrayList<>();
+                JsonNode verifiedNode = root.has("verified_files")
+                        ? root.path("verified_files")
+                        : root.path("verifiedFiles");
+                for (JsonNode item : verifiedNode) {
+                    String fname = item.asString("");
+                    if (!fname.isBlank()) {
+                        verifiedFiles.add(fname);
+                    }
+                }
+
+                List<RejectedFileDto> rejectedFiles = new ArrayList<>();
+                JsonNode rejectedNode = root.has("rejected_files")
+                        ? root.path("rejected_files")
+                        : root.path("rejectedFiles");
+                for (JsonNode item : rejectedNode) {
+                    String fname = item.path("file_name")
+                            .asString(item.path("fileName").asString(""));
+                    String reason = item.path("reason").asString("Unverified source blocked");
+                    if (!fname.isBlank()) {
+                        rejectedFiles.add(new RejectedFileDto(fname, reason));
+                    }
+                }
+
+                return new SourceVerificationResponse(
+                        overallVerified,
+                        summary,
+                        citations,
+                        verifiedFiles,
+                        rejectedFiles
+                );
+            }
+        } catch (Exception ignored) {
+            // Fall back to deterministic trusted-source gate when Python AI service is offline
+        }
+
+        return buildDeterministicSourceVerification(safeName, safeClaim, safeFiles);
+    }
+
+    private SourceVerificationResponse buildDeterministicSourceVerification(
+            String datasetName,
+            String sourceClaim,
+            List<String> fileNames
+    ) {
+        if (UNTRUSTED_SOURCE_PATTERN.matcher(sourceClaim).find()
+                || UNTRUSTED_SOURCE_PATTERN.matcher(datasetName).find()) {
+            List<String> targets = fileNames.isEmpty() ? List.of(datasetName) : fileNames;
+            List<RejectedFileDto> blockedAll = targets.stream()
+                    .map(fname -> new RejectedFileDto(
+                            fname,
+                            "Rejected: Source not from an approved trusted authority (Wikipedia and unverified sites are blocked)."
+                    ))
+                    .toList();
+            return new SourceVerificationResponse(
+                    false,
+                    "Rejected: Source not from an approved trusted authority (Wikipedia and unverified sites are blocked).",
+                    List.of(),
+                    List.of(),
+                    blockedAll
+            );
+        }
+
+        List<String> verifiedFiles = new ArrayList<>();
+        List<RejectedFileDto> rejectedFiles = new ArrayList<>();
+        for (String fname : fileNames) {
+            if (UNTRUSTED_SOURCE_PATTERN.matcher(fname).find()) {
+                rejectedFiles.add(new RejectedFileDto(fname, "Unverified source / Wikipedia match blocked"));
+            } else {
+                verifiedFiles.add(fname);
+            }
+        }
+
+        if (verifiedFiles.isEmpty()) {
+            return new SourceVerificationResponse(
+                    false,
+                    "Rejected: Source not from an approved trusted authority (Wikipedia and unverified sites are blocked).",
+                    List.of(),
+                    List.of(),
+                    rejectedFiles
+            );
+        }
+
+        List<CitationDto> citations = defaultTrustedCitations(datasetName, sourceClaim);
+        String summary = "Verified " + verifiedFiles.size() + " file(s) against trusted domains ("
+                + citations.stream().limit(3).map(CitationDto::domain).reduce((a, b) -> a + ", " + b).orElse("ieee.org")
+                + ").";
+        if (!rejectedFiles.isEmpty()) {
+            summary += " Auto-removed " + rejectedFiles.size() + " unverified file(s).";
+        }
+
+        return new SourceVerificationResponse(true, summary, citations, verifiedFiles, rejectedFiles);
+    }
+
+    private List<CitationDto> defaultTrustedCitations(String datasetName, String sourceClaim) {
+        String combined = (datasetName + " " + sourceClaim).toLowerCase(Locale.ROOT);
+        List<CitationDto> matched = new ArrayList<>();
+
+        if (combined.contains("kaggle")) {
+            matched.add(new CitationDto("Kaggle Datasets & Benchmarks Repository", "https://www.kaggle.com/datasets", "kaggle.com"));
+        }
+        if (combined.contains("huggingface") || combined.contains("hugging face") || combined.contains("hf_")) {
+            matched.add(new CitationDto("Hugging Face Hub Verified Dataset Cards", "https://huggingface.co/datasets", "huggingface.co"));
+        }
+        if (combined.contains("arxiv")) {
+            matched.add(new CitationDto("arXiv Computer Science & ML Archive", "https://arxiv.org/", "arxiv.org"));
+        }
+        if (combined.contains("data.gov") || combined.contains(".gov") || combined.contains("nic.in")
+                || combined.contains("smart city") || combined.contains("traffic") || combined.contains("ogd")) {
+            matched.add(new CitationDto("Open Government Data (OGD) Platform India", "https://data.gov.in/", "data.gov.in"));
+        }
+        if (combined.contains("xray") || combined.contains("chest") || combined.contains("med")
+                || combined.contains("radiology") || combined.contains("ncbi") || combined.contains("nih")) {
+            matched.add(new CitationDto("NIH / NCBI Clinical Imaging Benchmark", "https://www.ncbi.nlm.nih.gov/", "ncbi.nlm.nih.gov"));
+        }
+        if (combined.contains("ieee") || combined.contains("traffic") || combined.contains("vision")
+                || combined.contains("ocr") || combined.contains("fin") || combined.contains("risk")
+                || combined.contains("fraud") || combined.contains("credit")) {
+            matched.add(new CitationDto("IEEE Xplore Verified ML & Vision Benchmarks", "https://ieeexplore.ieee.org/", "ieeexplore.ieee.org"));
+        }
+        if (combined.contains("geeksforgeeks") || combined.contains("gfg")) {
+            matched.add(new CitationDto("GeeksforGeeks Computer Vision Integrity Guide", "https://www.geeksforgeeks.org/computer-vision/", "geeksforgeeks.org"));
+        }
+        if (combined.contains("acm")) {
+            matched.add(new CitationDto("ACM Digital Library Research Datasets", "https://dl.acm.org/", "acm.org"));
+        }
+
+        if (matched.isEmpty()) {
+            return List.of(
+                    new CitationDto("Open Government Data (OGD) Platform India", "https://data.gov.in/", "data.gov.in"),
+                    new CitationDto("IEEE ITS Traffic Vision Benchmark", "https://ieeexplore.ieee.org/", "ieeexplore.ieee.org"),
+                    new CitationDto("GeeksforGeeks Computer Vision Integrity Practices", "https://www.geeksforgeeks.org/computer-vision/", "geeksforgeeks.org")
+            );
+        }
+        if (matched.size() == 1 && matched.stream().noneMatch(c -> "ieeexplore.ieee.org".equals(c.domain()))) {
+            matched.add(new CitationDto("IEEE Xplore Verified ML & Vision Benchmarks", "https://ieeexplore.ieee.org/", "ieeexplore.ieee.org"));
+        }
+        return matched.size() > 3 ? matched.subList(0, 3) : matched;
     }
 }

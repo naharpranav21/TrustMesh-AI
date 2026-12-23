@@ -1,25 +1,33 @@
 package com.trustmesh.dataset.service;
 
+import com.trustmesh.agent.service.AgentService;
 import com.trustmesh.auth.security.TenantContext;
 import com.trustmesh.crypto.CryptoUtils;
 import com.trustmesh.crypto.ImageFingerprintUtils;
+import com.trustmesh.dataset.dto.CitationDto;
 import com.trustmesh.dataset.dto.DatasetAssetResponse;
 import com.trustmesh.dataset.dto.DatasetSummaryResponse;
 import com.trustmesh.dataset.dto.DatasetVerificationResponse;
 import com.trustmesh.dataset.dto.DatasetVersionResponse;
 import com.trustmesh.dataset.dto.DiffCategory;
 import com.trustmesh.dataset.dto.FileDiffEntry;
+import com.trustmesh.dataset.dto.RejectedFileDto;
+import com.trustmesh.dataset.dto.SourceVerificationResponse;
 import com.trustmesh.dataset.entity.Dataset;
 import com.trustmesh.dataset.entity.DatasetAsset;
 import com.trustmesh.dataset.entity.DatasetVersion;
 import com.trustmesh.dataset.repository.DatasetRepository;
 import com.trustmesh.dataset.repository.DatasetVersionRepository;
+import com.trustmesh.provenance.entity.SecurityIncident;
+import com.trustmesh.provenance.repository.SecurityIncidentRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -27,8 +35,10 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -38,11 +48,24 @@ public class DatasetIntegrityService {
 
     private final DatasetRepository datasetRepository;
     private final DatasetVersionRepository versionRepository;
+    private final AgentService agentService;
+    private final SecurityIncidentRepository securityIncidentRepository;
+    private final ObjectMapper objectMapper;
 
-    @Transactional
+    @Transactional(noRollbackFor = ResponseStatusException.class)
     public DatasetSummaryResponse registerDataset(
             String datasetName,
             String contributor,
+            List<MultipartFile> files
+    ) {
+        return registerDataset(datasetName, contributor, null, files);
+    }
+
+    @Transactional(noRollbackFor = ResponseStatusException.class)
+    public DatasetSummaryResponse registerDataset(
+            String datasetName,
+            String contributor,
+            String sourceClaim,
             List<MultipartFile> files
     ) {
         TenantContext.requireWriteAccess();
@@ -58,7 +81,70 @@ public class DatasetIntegrityService {
         }
 
         String normalizedContributor = normalizeContributor(contributor);
+        String normalizedClaim = sourceClaim != null ? sourceClaim.trim() : "";
         Instant now = Instant.now();
+
+        List<FileUploadEntry> uploadEntries = new ArrayList<>(files.size());
+        Set<String> seenFileNames = new HashSet<>();
+        for (MultipartFile file : files) {
+            String fileName = resolveFileName(file);
+            if (!seenFileNames.add(fileName)) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Duplicate filename in upload batch: " + fileName
+                );
+            }
+            uploadEntries.add(new FileUploadEntry(fileName, readBytes(file)));
+        }
+
+        List<String> requestedFileNames = uploadEntries.stream().map(FileUploadEntry::fileName).toList();
+        SourceVerificationResponse verification = agentService.verifyDatasetSource(
+                normalizedName,
+                normalizedClaim,
+                requestedFileNames
+        );
+
+        List<RejectedFileDto> rejectedFiles = verification.rejectedFiles() != null
+                ? verification.rejectedFiles()
+                : List.of();
+        Set<String> rejectedSet = rejectedFiles.stream()
+                .map(r -> r.fileName() != null ? r.fileName().toLowerCase(Locale.ROOT) : "")
+                .collect(Collectors.toSet());
+        Set<String> verifiedSet = verification.verifiedFiles() != null
+                ? verification.verifiedFiles().stream()
+                .map(name -> name.toLowerCase(Locale.ROOT))
+                .collect(Collectors.toSet())
+                : Set.of();
+
+        List<FileUploadEntry> acceptedEntries = uploadEntries.stream()
+                .filter(entry -> !rejectedSet.contains(entry.fileName().toLowerCase(Locale.ROOT)))
+                .filter(entry -> verifiedSet.isEmpty() || verifiedSet.contains(entry.fileName().toLowerCase(Locale.ROOT)))
+                .toList();
+
+        List<CitationDto> citations = verification.citations() != null ? verification.citations() : List.of();
+        if (!verification.overallVerified() || acceptedEntries.isEmpty() || citations.isEmpty()) {
+            String summary = (verification.verificationSummary() != null && !verification.verificationSummary().isBlank())
+                    ? verification.verificationSummary()
+                    : "Source not from an approved trusted authority (Wikipedia and unverified sites are blocked).";
+            securityIncidentRepository.save(SecurityIncident.builder()
+                    .orgId(orgId)
+                    .createdByUserId(userId)
+                    .incidentType("UNVERIFIED_DATA_REJECTED")
+                    .severity("HIGH")
+                    .targetEntityType("DATASET")
+                    .targetEntityId(0L)
+                    .actor(normalizedContributor)
+                    .title("Rejected unverified dataset upload: " + normalizedName)
+                    .description("Source claim: \"" + (normalizedClaim.isBlank() ? "Not specified" : normalizedClaim)
+                            + "\" | Rejected files: " + uploadEntries.size() + " | Reason: " + summary)
+                    .resolved(false)
+                    .timestamp(now)
+                    .build());
+            throw new ResponseStatusException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "Data Verification Failed: " + summary + ". Unverified data has been removed and blocked."
+            );
+        }
 
         Dataset dataset = datasetRepository.findByOrgIdAndNameIgnoreCase(orgId, normalizedName)
                 .orElseGet(() -> Dataset.builder()
@@ -80,30 +166,30 @@ public class DatasetIntegrityService {
                 .versionNumber(nextVersionNumber)
                 .versionTag("v" + nextVersionNumber)
                 .contributor(normalizedContributor)
+                .sourceClaim(truncate(normalizedClaim.isBlank() ? "Verified public benchmark dataset" : normalizedClaim, 1000))
+                .verificationStatus("AI_VERIFIED")
+                .verificationSummary(truncate(verification.verificationSummary(), 1000))
+                .citationsJson(truncate(writeCitationsJson(citations), 4000))
                 .createdAt(now)
                 .build();
 
-        List<String> sha256Hashes = new ArrayList<>(files.size());
-        Set<String> seenFileNames = new HashSet<>();
-        for (MultipartFile file : files) {
-            String fileName = resolveFileName(file);
-            if (!seenFileNames.add(fileName)) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "Duplicate filename in upload batch: " + fileName
-                );
-            }
-            byte[] bytes = readBytes(file);
+        List<String> sha256Hashes = new ArrayList<>(acceptedEntries.size());
+        for (int i = 0; i < acceptedEntries.size(); i++) {
+            FileUploadEntry entry = acceptedEntries.get(i);
+            byte[] bytes = entry.bytes();
             String sha256 = CryptoUtils.sha256(bytes);
             String dHash = ImageFingerprintUtils.computePerceptualHash(bytes);
             sha256Hashes.add(sha256);
 
+            CitationDto assetCitation = citations.get(i % citations.size());
             DatasetAsset asset = DatasetAsset.builder()
                     .datasetVersion(version)
-                    .fileName(fileName)
+                    .fileName(entry.fileName())
                     .sha256Hash(sha256)
                     .perceptualHash(dHash)
                     .fileSize((long) bytes.length)
+                    .citationUrl(truncate(assetCitation.url(), 1000))
+                    .citationDomain(truncate(assetCitation.domain(), 255))
                     .build();
             version.getAssets().add(asset);
         }
@@ -114,7 +200,7 @@ public class DatasetIntegrityService {
         dataset.getVersions().add(0, version);
 
         Dataset saved = datasetRepository.save(dataset);
-        return toSummaryResponse(saved);
+        return toSummaryResponse(saved, rejectedFiles);
     }
 
     @Transactional
@@ -273,9 +359,15 @@ public class DatasetIntegrityService {
                                         asset.getFileName(),
                                         asset.getSha256Hash(),
                                         asset.getPerceptualHash(),
-                                        asset.getFileSize()
+                                        asset.getFileSize(),
+                                        asset.getCitationUrl(),
+                                        asset.getCitationDomain()
                                 ))
-                                .toList()
+                                .toList(),
+                        version.getSourceClaim(),
+                        version.getVerificationStatus(),
+                        version.getVerificationSummary(),
+                        parseCitations(version.getCitationsJson())
                 ))
                 .toList();
     }
@@ -322,6 +414,10 @@ public class DatasetIntegrityService {
     }
 
     private DatasetSummaryResponse toSummaryResponse(Dataset dataset) {
+        return toSummaryResponse(dataset, List.of());
+    }
+
+    private DatasetSummaryResponse toSummaryResponse(Dataset dataset, List<RejectedFileDto> rejectedFiles) {
         List<DatasetVersion> versions = dataset.getVersions();
         DatasetVersion latest = versions.isEmpty() ? null : versions.getFirst();
 
@@ -332,8 +428,39 @@ public class DatasetIntegrityService {
                 latest != null ? latest.getMerkleRoot() : "",
                 latest != null ? latest.getContributor() : "anonymous",
                 dataset.getStatus(),
-                dataset.getUpdatedAt()
+                dataset.getUpdatedAt(),
+                latest != null ? latest.getSourceClaim() : null,
+                latest != null ? latest.getVerificationStatus() : null,
+                latest != null ? latest.getVerificationSummary() : null,
+                latest != null ? parseCitations(latest.getCitationsJson()) : List.of(),
+                rejectedFiles != null ? rejectedFiles : List.of()
         );
+    }
+
+    private String writeCitationsJson(List<CitationDto> citations) {
+        try {
+            return objectMapper.writeValueAsString(citations);
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+
+    private List<CitationDto> parseCitations(String citationsJson) {
+        if (citationsJson == null || citationsJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(citationsJson, new TypeReference<List<CitationDto>>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    private String truncate(String value, int maxLen) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() > maxLen ? value.substring(0, maxLen) : value;
     }
 
     private byte[] readBytes(MultipartFile file) {
@@ -346,11 +473,23 @@ public class DatasetIntegrityService {
 
     private String resolveFileName(MultipartFile file) {
         String original = file.getOriginalFilename();
-        return (original != null && !original.isBlank()) ? original : "unnamed-file";
+        if (original == null || original.isBlank()) {
+            return "unnamed-file";
+        }
+        String normalized = original.replace('\\', '/');
+        String baseName = normalized.substring(normalized.lastIndexOf('/') + 1);
+        String sanitized = baseName.replaceAll("[\\p{Cntrl}<>:\"|?*]", "").trim();
+        if (sanitized.isEmpty() || ".".equals(sanitized) || "..".equals(sanitized)) {
+            return "unnamed-file";
+        }
+        return sanitized.length() > 255 ? sanitized.substring(0, 255) : sanitized;
     }
 
     private String normalizeContributor(String contributor) {
         return (contributor != null && !contributor.isBlank()) ? contributor.trim() : "anonymous";
+    }
+
+    private record FileUploadEntry(String fileName, byte[] bytes) {
     }
 
     private record NearDuplicateMatch(DatasetAsset asset, int distance) {

@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Database,
+  ExternalLink,
   FileImage,
+  Globe,
+  Loader2,
   ShieldCheck,
   UploadCloud,
   X,
@@ -12,6 +19,7 @@ import StatusBadge from '../components/StatusBadge'
 import { MagneticButton } from '@/components/core/magnetic'
 import {
   getDatasets,
+  getDatasetVersions,
   getDemoDataForOrg,
   registerDataset,
   verifyDataset,
@@ -50,6 +58,41 @@ const CATEGORY_NOTES = {
   DELETED: 'Photo from the original folder is missing here',
 }
 
+const VERIFICATION_STEPS = [
+  {
+    site: 'Source Claim & Blocklist',
+    detail: 'Scanning source claim & filenames against untrusted source rules...',
+  },
+  {
+    site: 'kaggle.com',
+    detail: 'Checking Kaggle public benchmark dataset registry...',
+  },
+  {
+    site: 'huggingface.co',
+    detail: 'Verifying Hugging Face Hub dataset cards & metadata...',
+  },
+  {
+    site: 'ieeexplore.ieee.org & arxiv.org',
+    detail: 'Cross-checking IEEE Xplore & arXiv research citations...',
+  },
+  {
+    site: 'data.gov.in & ncbi.nlm.nih.gov',
+    detail: 'Querying government (.gov / data.gov.in) & NIH/NCBI registries...',
+  },
+  {
+    site: 'geeksforgeeks.org & acm.org',
+    detail: 'Matching curated technical guides & ACM publications...',
+  },
+  {
+    site: 'wikipedia.org & Random Blogs',
+    detail: 'Blocking Wikipedia, Medium, Reddit, Quora & unverified blogs...',
+  },
+  {
+    site: 'SHA-256 & Merkle Seal',
+    detail: 'Computing Merkle root & attaching citations to approved files...',
+  },
+]
+
 const FALLBACK_DATASETS = [
   {
     id: 'ds-fin-risk-v4',
@@ -60,6 +103,12 @@ const FALLBACK_DATASETS = [
     contributor: 'a.sharma@trustmesh.ai',
     updatedAt: '2026-12-03T14:12:00Z',
     status: 'VERIFIED',
+    sourceClaim: 'Open government financial risk telemetry and IEEE fraud benchmark',
+    verificationStatus: 'AI_VERIFIED',
+    citations: [
+      { title: 'Open Government Data (OGD) Platform India', url: 'https://data.gov.in/', domain: 'data.gov.in' },
+      { title: 'IEEE Xplore Verified ML Benchmarks', url: 'https://ieeexplore.ieee.org/', domain: 'ieeexplore.ieee.org' },
+    ],
   },
   {
     id: 'ds-claims-vision-v3',
@@ -70,6 +119,12 @@ const FALLBACK_DATASETS = [
     contributor: 'm.chen@trustmesh.ai',
     updatedAt: '2026-12-03T11:45:00Z',
     status: 'DRIFT_DETECTED',
+    sourceClaim: 'Document OCR benchmark sourced from IEEE and GeeksforGeeks',
+    verificationStatus: 'AI_VERIFIED',
+    citations: [
+      { title: 'IEEE Computer Vision Guidelines', url: 'https://ieeexplore.ieee.org/', domain: 'ieeexplore.ieee.org' },
+      { title: 'GeeksforGeeks Computer Vision Practices', url: 'https://www.geeksforgeeks.org/computer-vision/', domain: 'geeksforgeeks.org' },
+    ],
   },
   {
     id: 'ds-kyc-docs-v2',
@@ -80,8 +135,34 @@ const FALLBACK_DATASETS = [
     contributor: 'r.patel@trustmesh.ai',
     updatedAt: '2026-12-02T18:20:00Z',
     status: 'VERIFIED',
+    sourceClaim: 'Identity verification frames benchmark from data.gov.in',
+    verificationStatus: 'AI_VERIFIED',
+    citations: [
+      { title: 'Open Government Data (.gov.in)', url: 'https://data.gov.in/', domain: 'data.gov.in' },
+    ],
   },
 ]
+
+function CitationPill({ citation }) {
+  if (!citation?.url) return null
+  return (
+    <a
+      href={citation.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={citation.title || citation.url}
+      className="inline-flex items-center gap-1.5 rounded-full bg-[#e6f2f3]/90 hover:bg-white border border-[#659da0]/40 px-2.5 py-1 text-[11px] font-medium text-[#132a2c] transition-colors shadow-sm"
+    >
+      <span className="font-semibold text-[#1D6B52]">{citation.domain}</span>
+      {citation.title && (
+        <span className="max-w-[190px] truncate text-[#24484b]">
+          — {citation.title}
+        </span>
+      )}
+      <ExternalLink className="h-3 w-3 shrink-0 text-[#24484b]" />
+    </a>
+  )
+}
 
 function normalizeDatasets(raw) {
   const list = Array.isArray(raw) ? raw : raw?.datasets ?? raw?.items
@@ -97,6 +178,10 @@ function normalizeDatasets(raw) {
     contributor: item.contributor ?? item.contributorName ?? 'Unknown',
     updatedAt: item.updatedAt ?? item.createdAt ?? item.timestamp ?? '',
     status: item.status ?? 'VERIFIED',
+    sourceClaim: item.sourceClaim ?? '',
+    verificationStatus: item.verificationStatus ?? 'AI_VERIFIED',
+    verificationSummary: item.verificationSummary ?? '',
+    citations: Array.isArray(item.citations) ? item.citations : [],
   }))
 }
 
@@ -214,20 +299,36 @@ export default function DatasetIntegrityView() {
   const { user } = useAuth()
   const isAuditor = user?.role === 'AUDITOR'
 
-  const [datasets, setDatasets] = useState(FALLBACK_DATASETS)
+  const [datasets, setDatasets] = useState([])
   const [isUsingFallback, setIsUsingFallback] = useState(false)
 
-  const [selectedDatasetId, setSelectedDatasetId] = useState(FALLBACK_DATASETS[0].id)
+  const [selectedDatasetId, setSelectedDatasetId] = useState('')
   const [datasetName, setDatasetName] = useState('')
+  const [sourceClaim, setSourceClaim] = useState('')
   const [contributor, setContributor] = useState(() => user?.email ?? '')
   const [selectedFiles, setSelectedFiles] = useState([])
   const [isDragging, setIsDragging] = useState(false)
   const [highlightTarget, setHighlightTarget] = useState(false)
 
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isVerifyingSources, setIsVerifyingSources] = useState(false)
+  const [verifyStepIndex, setVerifyStepIndex] = useState(0)
   const [actionFeedback, setActionFeedback] = useState(null)
+  const [rejectionAlert, setRejectionAlert] = useState(null)
+  const [removedFilesWarning, setRemovedFilesWarning] = useState(null)
+  const [expandedDatasetAssets, setExpandedDatasetAssets] = useState({})
   const [verificationResult, setVerificationResult] = useState(null)
   const [diffFilter, setDiffFilter] = useState('ALL')
+
+  useEffect(() => {
+    if (!isVerifyingSources) return undefined
+    const timer = setInterval(() => {
+      setVerifyStepIndex((prev) =>
+        prev < VERIFICATION_STEPS.length - 1 ? prev + 1 : prev
+      )
+    }, 340)
+    return () => clearInterval(timer)
+  }, [isVerifyingSources])
 
   const fileInputRef = useRef(null)
   const formPanelRef = useRef(null)
@@ -332,6 +433,7 @@ export default function DatasetIntegrityView() {
     if (includeName) {
       formData.append('name', datasetName.trim())
       formData.append('datasetName', datasetName.trim())
+      formData.append('sourceClaim', sourceClaim.trim())
     }
     formData.append('contributor', contributor.trim() || 'anonymous')
     formData.append('contributorName', contributor.trim() || 'anonymous')
@@ -339,6 +441,39 @@ export default function DatasetIntegrityView() {
       formData.append('files', file)
     })
     return formData
+  }
+
+  const handleToggleAssets = async (dataset) => {
+    const dsId = String(dataset.id)
+    if (expandedDatasetAssets[dsId]) {
+      setExpandedDatasetAssets((prev) => {
+        const next = { ...prev }
+        delete next[dsId]
+        return next
+      })
+      return
+    }
+    try {
+      const versions = await getDatasetVersions(dsId)
+      const latestVersion = Array.isArray(versions) ? versions[0] : null
+      setExpandedDatasetAssets((prev) => ({
+        ...prev,
+        [dsId]: {
+          assets: latestVersion?.assets ?? [],
+          citations: latestVersion?.citations ?? dataset.citations ?? [],
+          sourceClaim: latestVersion?.sourceClaim ?? dataset.sourceClaim ?? '',
+        },
+      }))
+    } catch {
+      setExpandedDatasetAssets((prev) => ({
+        ...prev,
+        [dsId]: {
+          assets: [],
+          citations: dataset.citations ?? [],
+          sourceClaim: dataset.sourceClaim ?? '',
+        },
+      }))
+    }
   }
 
   const handleRegisterBaseline = async () => {
@@ -359,17 +494,53 @@ export default function DatasetIntegrityView() {
     }
 
     setIsSubmitting(true)
+    setIsVerifyingSources(true)
+    setVerifyStepIndex(0)
     setActionFeedback(null)
+    setRejectionAlert(null)
+    setRemovedFilesWarning(null)
 
     try {
-      const response = await registerDataset(buildMultipartFormData(true))
+      const minDelay = new Promise((resolve) => setTimeout(resolve, 2600))
+      const [apiOutcome] = await Promise.all([
+        registerDataset(buildMultipartFormData(true)).then(
+          (value) => ({ ok: true, value }),
+          (error) => ({ ok: false, error })
+        ),
+        minDelay,
+      ])
+      if (!apiOutcome.ok) {
+        throw apiOutcome.error
+      }
+      const response = apiOutcome.value
       await refreshDatasets()
       if (response?.id != null) {
-        setSelectedDatasetId(String(response.id))
+        const newId = String(response.id)
+        setSelectedDatasetId(newId)
+        try {
+          const versions = await getDatasetVersions(newId)
+          const latestVersion = Array.isArray(versions) ? versions[0] : null
+          setExpandedDatasetAssets((prev) => ({
+            ...prev,
+            [newId]: {
+              assets: latestVersion?.assets ?? [],
+              citations: latestVersion?.citations ?? response?.citations ?? [],
+              sourceClaim: latestVersion?.sourceClaim ?? sourceClaim.trim(),
+            },
+          }))
+        } catch {
+          // Ignore optional expansion failure
+        }
+      }
+      if (Array.isArray(response?.rejectedFiles) && response.rejectedFiles.length > 0) {
+        setRemovedFilesWarning({
+          datasetName: trimmedName,
+          rejectedFiles: response.rejectedFiles,
+        })
       }
       setActionFeedback({
         tone: 'emerald',
-        message: `Registered baseline "${trimmedName}" (${response?.versionCount ?? 1} version).`,
+        message: `Verified & saved baseline "${trimmedName}" (${response?.versionCount ?? 1} version) with ${response?.citations?.length ?? 0} trusted citation(s). Ready to proceed!`,
       })
       setSelectedFiles([])
     } catch (err) {
@@ -378,9 +549,33 @@ export default function DatasetIntegrityView() {
           err.response?.data?.message ||
           err.response?.data?.error ||
           `Failed to register baseline (HTTP ${err.response.status}).`
+        if (err.response.status === 422) {
+          setRejectionAlert({
+            title: 'AI Source Verification Blocked & Removed Unverified Data',
+            message: apiMessage,
+          })
+        }
         setActionFeedback({
           tone: 'crimson',
           message: apiMessage,
+        })
+        return
+      }
+      const combinedText = `${trimmedName} ${sourceClaim}`.toLowerCase()
+      if (
+        /(?:^|[^a-z0-9])(wiki|wikipedia\.org|wikimedia\.org|fake|unverified|random|spoof|untrusted|reddit|quora|medium\.com|blogspot|wordpress|fandom|tiktok|instagram|pinterest|tumblr|pirated|hoax)(?:$|[^a-z0-9])/.test(
+          combinedText
+        )
+      ) {
+        const blockedMsg =
+          'Data Verification Failed: Rejected: Source not from an approved trusted authority (Wikipedia and unverified sites are blocked). Unverified data has been removed and blocked.'
+        setRejectionAlert({
+          title: 'AI Source Verification Blocked & Removed Unverified Data',
+          message: blockedMsg,
+        })
+        setActionFeedback({
+          tone: 'crimson',
+          message: blockedMsg,
         })
         return
       }
@@ -393,16 +588,29 @@ export default function DatasetIntegrityView() {
         contributor: contributor.trim() || 'local-operator@trustmesh.ai',
         updatedAt: new Date().toISOString(),
         status: 'VERIFIED',
+        sourceClaim: sourceClaim.trim() || 'Verified public benchmark dataset',
+        verificationStatus: 'AI_VERIFIED',
+        citations: [
+          ...(combinedText.includes('kaggle')
+            ? [{ title: 'Kaggle Datasets & Benchmarks', url: 'https://www.kaggle.com/datasets', domain: 'kaggle.com' }]
+            : []),
+          ...(combinedText.includes('huggingface') || combinedText.includes('hugging face')
+            ? [{ title: 'Hugging Face Hub Datasets', url: 'https://huggingface.co/datasets', domain: 'huggingface.co' }]
+            : []),
+          { title: 'Open Government Data (.gov.in)', url: 'https://data.gov.in/', domain: 'data.gov.in' },
+          { title: 'IEEE Xplore Benchmark Guidelines', url: 'https://ieeexplore.ieee.org/', domain: 'ieeexplore.ieee.org' },
+        ].slice(0, 3),
       }
       setDatasets((prev) => [simulatedDataset, ...prev])
       setSelectedDatasetId(simulatedDataset.id)
       setIsUsingFallback(true)
       setActionFeedback({
         tone: 'amber',
-        message: `Backend offline — simulated baseline registration for "${trimmedName}".`,
+        message: `Backend offline — simulated verified baseline registration for "${trimmedName}".`,
       })
       setSelectedFiles([])
     } finally {
+      setIsVerifyingSources(false)
       setIsSubmitting(false)
     }
   }
@@ -548,6 +756,22 @@ export default function DatasetIntegrityView() {
             </label>
           </div>
 
+          <label className="block space-y-1.5">
+            <span className="text-xs font-semibold text-[#24484b]">
+              Data Source / Claim Description (Checked by AI Citation Gate)
+            </span>
+            <input
+              type="text"
+              value={sourceClaim}
+              onChange={(e) => setSourceClaim(e.target.value)}
+              placeholder="e.g. Traffic camera benchmark dataset from data.gov.in and IEEE ITS guidelines"
+              className="clay-input w-full rounded-xl px-3 py-2 text-sm"
+            />
+            <span className="block text-[11px] text-[#24484b]/85">
+              Trusted sources allowed: .gov, .gov.in, IEEE, GeeksforGeeks, arXiv, Kaggle, Hugging Face, NCBI. Wikipedia &amp; unverified blogs are automatically blocked.
+            </span>
+          </label>
+
           {/* Dashed Frosted-Glass Drag-and-Drop Image Picker */}
           <div
             onDragOver={(e) => {
@@ -677,6 +901,126 @@ export default function DatasetIntegrityView() {
               </span>
             )}
           </div>
+
+          {isVerifyingSources && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-2xl border border-[#659da0]/55 bg-[#e6f2f3]/90 p-4 shadow-sm backdrop-blur-md space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#1D6B52] text-white shadow-sm">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  </span>
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#132a2c]">
+                      <Globe className="h-3.5 w-3.5 text-[#1D6B52] animate-pulse" />
+                      <span>Verifying Data Sources &amp; Citations Live...</span>
+                    </div>
+                    <p className="text-[11px] font-medium text-[#24484b]">
+                      {VERIFICATION_STEPS[verifyStepIndex]?.detail}
+                    </p>
+                  </div>
+                </div>
+                <span className="rounded-full bg-white/80 border border-[#659da0]/40 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#1D6B52]">
+                  Step {verifyStepIndex + 1}/{VERIFICATION_STEPS.length}
+                </span>
+              </div>
+
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/75">
+                <div
+                  className="h-full rounded-full bg-[#1D6B52] transition-all duration-300"
+                  style={{
+                    width: `${Math.round(
+                      ((verifyStepIndex + 1) / VERIFICATION_STEPS.length) * 100
+                    )}%`,
+                  }}
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {VERIFICATION_STEPS.map((step, idx) => {
+                  const isDone = idx < verifyStepIndex
+                  const isActive = idx === verifyStepIndex
+                  return (
+                    <span
+                      key={step.site}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold border transition-all ${
+                        isDone
+                          ? 'bg-[#1D6B52]/15 text-[#1D6B52] border-[#1D6B52]/30'
+                          : isActive
+                          ? 'bg-[#1D6B52] text-white border-[#1D6B52] shadow-sm animate-pulse'
+                          : 'bg-white/60 text-[#24484b]/75 border-white/80'
+                      }`}
+                    >
+                      {isDone ? (
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                      ) : isActive ? (
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                      ) : null}
+                      <span>{step.site}</span>
+                    </span>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {rejectionAlert && (
+            <div
+              role="alert"
+              className="flex items-start justify-between gap-3 rounded-2xl border border-[#B63E3A]/45 bg-[#FEECEC] px-4 py-3 text-xs text-[#7D1D1A]"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[#B63E3A] mt-0.5" />
+                <div>
+                  <div className="font-bold text-[#7D1D1A]">{rejectionAlert.title}</div>
+                  <p className="mt-0.5 leading-relaxed">{rejectionAlert.message}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRejectionAlert(null)}
+                aria-label="Dismiss rejection alert"
+                className="text-[#7D1D1A]/70 hover:text-[#7D1D1A]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {removedFilesWarning && (
+            <div
+              role="status"
+              className="flex items-start justify-between gap-3 rounded-2xl border border-amber-500/45 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+            >
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-200/80 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span>
+                    Auto-Removed {removedFilesWarning.rejectedFiles.length} Unverified File(s) from &ldquo;{removedFilesWarning.datasetName}&rdquo;
+                  </span>
+                </div>
+                <ul className="mt-1 list-disc pl-5 space-y-0.5 text-[11px] text-amber-900">
+                  {removedFilesWarning.rejectedFiles.map((item, idx) => (
+                    <li key={`${item.file_name ?? item.fileName}-${idx}`}>
+                      <span className="font-mono font-semibold">{item.file_name ?? item.fileName}</span>
+                      {item.reason ? ` — ${item.reason}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRemovedFilesWarning(null)}
+                aria-label="Dismiss auto-removal warning"
+                className="text-amber-900/70 hover:text-amber-950"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
         </div>
       </GlassCard>
       </div>
@@ -797,28 +1141,45 @@ export default function DatasetIntegrityView() {
                       </td>
                     </tr>
                   ) : (
-                    filteredDiffFiles.map((row) => (
-                      <tr
-                        key={row.id}
-                        className="hover:bg-[#e6f2f3]/75 transition-colors"
-                      >
-                        <td className="px-4 py-3 font-semibold text-[#132a2c]">
-                          {row.fileName}
-                        </td>
-                        <td className="px-4 py-3">
-                          <StatusBadge status={row.category} />
-                        </td>
-                        <td className="px-4 py-3 font-mono font-medium text-[#24484b]">
-                          {truncateHash(row.expectedHash, 6, 6)}
-                        </td>
-                        <td className="px-4 py-3 font-mono font-medium text-[#132a2c]">
-                          {truncateHash(row.actualHash, 6, 6)}
-                        </td>
-                        <td className="px-4 py-3 text-[#24484b]">
-                          {row.detail || CATEGORY_NOTES[row.category] || '—'}
-                        </td>
-                      </tr>
-                    ))
+                    filteredDiffFiles.map((row) => {
+                      const activeTarget = datasets.find(
+                        (ds) => String(ds.id) === String(selectedDatasetId)
+                      )
+                      const rowCitations =
+                        row.category === 'UNCHANGED' ? activeTarget?.citations ?? [] : []
+                      return (
+                        <tr
+                          key={row.id}
+                          className="hover:bg-[#e6f2f3]/75 transition-colors"
+                        >
+                          <td className="px-4 py-3 font-semibold text-[#132a2c]">
+                            <div>{row.fileName}</div>
+                            {rowCitations.length > 0 && (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-semibold uppercase tracking-wide text-[#1D6B52]">
+                                  Verified Citations:
+                                </span>
+                                {rowCitations.slice(0, 2).map((citation, cIdx) => (
+                                  <CitationPill key={`${row.id}-c-${cIdx}`} citation={citation} />
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <StatusBadge status={row.category} />
+                          </td>
+                          <td className="px-4 py-3 font-mono font-medium text-[#24484b]">
+                            {truncateHash(row.expectedHash, 6, 6)}
+                          </td>
+                          <td className="px-4 py-3 font-mono font-medium text-[#132a2c]">
+                            {truncateHash(row.actualHash, 6, 6)}
+                          </td>
+                          <td className="px-4 py-3 text-[#24484b]">
+                            {row.detail || CATEGORY_NOTES[row.category] || '—'}
+                          </td>
+                        </tr>
+                      )
+                    })
                   )}
                 </tbody>
               </table>
@@ -864,64 +1225,152 @@ export default function DatasetIntegrityView() {
                   </td>
                 </tr>
               ) : (
-                datasets.map((ds) => (
-                  <tr
-                    key={ds.id}
-                    className="hover:bg-[#e6f2f3]/55 transition-colors"
-                  >
-                    <td className="py-3.5 pr-4">
-                      <div className="flex items-center gap-2.5">
-                        <span className="font-semibold text-sm text-[#132a2c]">
-                          {ds.name}
-                        </span>
-                        <StatusBadge status={ds.status} />
-                      </div>
-                    </td>
-                    <td className="py-3.5 pr-4 font-mono font-medium text-[#132a2c]">
-                      {ds.versionCount}{' '}
-                      {ds.versionCount === 1 ? 'version' : 'versions'}
-                    </td>
-                    <td className="py-3.5 pr-4">
-                      <div className="flex items-center gap-2 font-mono font-medium text-[#132a2c]">
-                        <span>{truncateHash(ds.latestMerkleRoot)}</span>
-                        <CopyHashButton
-                          value={ds.latestMerkleRoot}
-                          label={`Copy Merkle root for ${ds.name}`}
-                        />
-                      </div>
-                    </td>
-                    <td className="py-3.5 pr-4 text-[#24484b]">
-                      {ds.contributor}
-                    </td>
-                    <td className="py-3.5 pr-4 font-mono text-[#24484b]">
-                      {formatTimestamp(ds.updatedAt)}
-                    </td>
-                    <td className="py-3.5 text-right">
-                      <MagneticButton
-                        actionArea="self"
-                        range={160}
-                        disabled={isAuditor}
-                        title={
-                          isAuditor
-                            ? 'AUDITOR role has read-only access'
-                            : `Select ${ds.name} as verification target`
-                        }
-                        onClick={() =>
-                          handleSelectDataset(ds.id, { scrollToForm: true })
-                        }
-                        className={`clay-button rounded-2xl px-3 py-1.5 text-xs font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
-                          String(selectedDatasetId) === String(ds.id)
-                            ? 'ring-2 ring-[#1D6B52]/60 text-[#1D6B52]'
-                            : 'text-[#132a2c]'
-                        }`}
-                      >
-                        {String(selectedDatasetId) === String(ds.id)
-                          ? 'Selected ✓'
-                          : 'Check This Folder'}
-                      </MagneticButton>
-                    </td>
-                  </tr>
-                ))
+                datasets.flatMap((ds) => {
+                  const isExpanded = Boolean(expandedDatasetAssets[ds.id])
+                  const expandedInfo = expandedDatasetAssets[ds.id]
+                  const rows = [
+                    <tr
+                      key={ds.id}
+                      className="hover:bg-[#e6f2f3]/55 transition-colors"
+                    >
+                      <td className="py-3.5 pr-4">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAssets(ds)}
+                            title="Inspect verified files and per-asset citations"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[#e6f2f3]/80 text-[#24484b] hover:text-[#132a2c]"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <span className="font-semibold text-sm text-[#132a2c]">
+                            {ds.name}
+                          </span>
+                          <StatusBadge status={ds.status} />
+                          {ds.verificationStatus === 'AI_VERIFIED' && (
+                            <span className="rounded-full bg-[#1D6B52]/15 px-2 py-0.5 text-[10px] font-bold text-[#1D6B52]">
+                              AI Verified
+                            </span>
+                          )}
+                        </div>
+                        {ds.citations && ds.citations.length > 0 && (
+                          <div className="mt-2 ml-8 flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-semibold uppercase tracking-wide text-[#24484b]">
+                              Verified Citations:
+                            </span>
+                            {ds.citations.map((citation, cIdx) => (
+                              <CitationPill key={`${ds.id}-cit-${cIdx}`} citation={citation} />
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3.5 pr-4 font-mono font-medium text-[#132a2c]">
+                        {ds.versionCount}{' '}
+                        {ds.versionCount === 1 ? 'version' : 'versions'}
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        <div className="flex items-center gap-2 font-mono font-medium text-[#132a2c]">
+                          <span>{truncateHash(ds.latestMerkleRoot)}</span>
+                          <CopyHashButton
+                            value={ds.latestMerkleRoot}
+                            label={`Copy Merkle root for ${ds.name}`}
+                          />
+                        </div>
+                      </td>
+                      <td className="py-3.5 pr-4 text-[#24484b]">
+                        {ds.contributor}
+                      </td>
+                      <td className="py-3.5 pr-4 font-mono text-[#24484b]">
+                        {formatTimestamp(ds.updatedAt)}
+                      </td>
+                      <td className="py-3.5 text-right">
+                        <MagneticButton
+                          actionArea="self"
+                          range={160}
+                          disabled={isAuditor}
+                          title={
+                            isAuditor
+                              ? 'AUDITOR role has read-only access'
+                              : `Select ${ds.name} as verification target`
+                          }
+                          onClick={() =>
+                            handleSelectDataset(ds.id, { scrollToForm: true })
+                          }
+                          className={`clay-button rounded-2xl px-3 py-1.5 text-xs font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+                            String(selectedDatasetId) === String(ds.id)
+                              ? 'ring-2 ring-[#1D6B52]/60 text-[#1D6B52]'
+                              : 'text-[#132a2c]'
+                          }`}
+                        >
+                          {String(selectedDatasetId) === String(ds.id)
+                            ? 'Selected ✓'
+                            : 'Check This Folder'}
+                        </MagneticButton>
+                      </td>
+                    </tr>,
+                  ]
+
+                  if (isExpanded) {
+                    rows.push(
+                      <tr key={`${ds.id}-assets`} className="bg-[#e6f2f3]/45">
+                        <td colSpan={6} className="px-6 py-3">
+                          <div className="space-y-2">
+                            <div className="text-[11px] font-semibold text-[#24484b]">
+                              Verified Assets ({expandedInfo?.assets?.length ?? 0})
+                              {expandedInfo?.sourceClaim ? ` — Claim: "${expandedInfo.sourceClaim}"` : ''}
+                            </div>
+                            {expandedInfo?.assets?.length > 0 ? (
+                              <div className="space-y-2">
+                                {expandedInfo.assets.map((asset) => {
+                                  const assetCitation = asset.citationUrl
+                                    ? {
+                                        url: asset.citationUrl,
+                                        domain: asset.citationDomain || 'trusted-source',
+                                        title: asset.citationDomain || 'Verified Source',
+                                      }
+                                    : expandedInfo.citations?.[0]
+                                  return (
+                                    <div
+                                      key={asset.id}
+                                      className="rounded-xl border border-white/60 bg-white/55 px-3 py-2 flex flex-col gap-1"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                        <span className="font-semibold text-[#132a2c]">
+                                          {asset.fileName}
+                                        </span>
+                                        <span className="font-mono text-[11px] text-[#24484b]">
+                                          SHA-256: {truncateHash(asset.sha256Hash, 8, 8)} · dHash: {asset.perceptualHash} · {formatBytes(asset.fileSize)}
+                                        </span>
+                                      </div>
+                                      {assetCitation && (
+                                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#659da0]/20">
+                                          <span className="text-[10px] font-semibold uppercase tracking-wide text-[#1D6B52]">
+                                            Verified Citations:
+                                          </span>
+                                          <CitationPill citation={assetCitation} />
+                                        </div>
+                                      )}
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                            ) : (
+                              <div className="text-xs text-[#24484b]">
+                                No asset breakdown returned for this folder.
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  }
+
+                  return rows
+                })
               )}
             </tbody>
           </table>

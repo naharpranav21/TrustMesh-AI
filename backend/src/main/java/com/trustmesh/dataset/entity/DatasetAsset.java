@@ -43,4 +43,10 @@ public class DatasetAsset {
 
     @Column(nullable = false)
     private Long fileSize;
+
+    @Column(length = 1000)
+    private String citationUrl;
+
+    @Column(length = 255)
+    private String citationDomain;
 }

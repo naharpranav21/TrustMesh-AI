@@ -51,6 +51,18 @@ public class DatasetVersion {
     @Column(nullable = false)
     private String contributor;
 
+    @Column(length = 1000)
+    private String sourceClaim;
+
+    @Column(length = 64)
+    private String verificationStatus;
+
+    @Column(length = 1000)
+    private String verificationSummary;
+
+    @Column(length = 4000)
+    private String citationsJson;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 

@@ -124,8 +124,11 @@ function resolveIncidentKind(rawType) {
 }
 
 function normalizeIncidents(rawList) {
-  if (!Array.isArray(rawList) || rawList.length === 0) {
+  if (!Array.isArray(rawList)) {
     return FALLBACK_SUMMARY.incidents
+  }
+  if (rawList.length === 0) {
+    return []
   }
 
   return rawList.map((item, idx) => ({
@@ -436,9 +439,19 @@ function OverviewDashboard({
           }
         >
           <div className="space-y-3">
-            {summary.incidents.map((incident) => (
-              <IncidentRow key={incident.id} incident={incident} />
-            ))}
+            {summary.incidents.length === 0 ? (
+              <div className="rounded-2xl border border-white/60 bg-[#e6f2f3]/65 px-4 py-6 text-center text-sm text-[#24484b]">
+                No warnings or incidents recorded yet. Upload a dataset in{' '}
+                <span className="font-semibold text-[#132a2c]">
+                  Check Training Photos
+                </span>{' '}
+                or test a live prediction to start monitoring.
+              </div>
+            ) : (
+              summary.incidents.map((incident) => (
+                <IncidentRow key={incident.id} incident={incident} />
+              ))
+            )}
           </div>
         </GlassCard>
 
@@ -483,11 +496,27 @@ function OverviewDashboard({
   )
 }
 
+const EMPTY_SUMMARY = {
+  verifiedDatasets: 0,
+  totalDatasets: 0,
+  approvedModels: 0,
+  flaggedModels: 0,
+  monitoredInferences: 0,
+  tamperingAlerts: 0,
+  driftNotices: 0,
+  incidents: [],
+  health: {
+    datasetMerkleVerificationRate: 100,
+    modelSignatureCoverage: 100,
+    inferenceBaselineStability: 100,
+  },
+}
+
 export default function App() {
   const { user, isAuthenticated, logout } = useAuth()
   const [activeTab, setActiveTab] = useState('overview')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
-  const [summary, setSummary] = useState(FALLBACK_SUMMARY)
+  const [summary, setSummary] = useState(EMPTY_SUMMARY)
   const [isUsingFallback, setIsUsingFallback] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
 

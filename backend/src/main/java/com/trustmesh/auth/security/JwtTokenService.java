@@ -90,6 +90,12 @@ public class JwtTokenService {
         }
 
         try {
+            byte[] headerBytes = URL_DECODER.decode(parts[0]);
+            JsonNode headerNode = objectMapper.readTree(headerBytes);
+            if (!"HS256".equals(headerNode.path("alg").asText(""))) {
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Unsupported JWT algorithm");
+            }
+
             byte[] payloadBytes = URL_DECODER.decode(parts[1]);
             JsonNode node = objectMapper.readTree(payloadBytes);
 

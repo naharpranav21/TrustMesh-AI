@@ -1,6 +1,7 @@
 package com.trustmesh.dataset.dto;
 
 import java.time.Instant;
+import java.util.List;
 
 public record DatasetSummaryResponse(
         Long id,
@@ -9,6 +10,11 @@ public record DatasetSummaryResponse(
         String latestMerkleRoot,
         String contributor,
         String status,
-        Instant updatedAt
+        Instant updatedAt,
+        String sourceClaim,
+        String verificationStatus,
+        String verificationSummary,
+        List<CitationDto> citations,
+        List<RejectedFileDto> rejectedFiles
 ) {
 }

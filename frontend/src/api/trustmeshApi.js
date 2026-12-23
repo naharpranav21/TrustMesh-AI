@@ -107,6 +107,9 @@ export const getDatasets = (params) =>
 export const getDatasetById = (id) =>
   unwrap(apiClient.get(`/datasets/${id}`))
 
+export const getDatasetVersions = (id) =>
+  unwrap(apiClient.get(`/datasets/${id}/versions`))
+
 export const registerDataset = (payload) =>
   unwrap(apiClient.post('/datasets/register', payload))
 

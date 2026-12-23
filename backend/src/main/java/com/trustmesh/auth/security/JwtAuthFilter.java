@@ -28,13 +28,16 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
-        if (!path.startsWith("/api/")) {
+        if (path == null || !path.startsWith("/api/")) {
             return true;
         }
         if (HttpMethod.OPTIONS.matches(request.getMethod())) {
             return true;
         }
-        return path.equals("/api/auth/login") || path.equals("/api/auth/register-company");
+        if (path.contains("..") || path.contains(";") || path.contains("//")) {
+            return false;
+        }
+        return "/api/auth/login".equals(path) || "/api/auth/register-company".equals(path);
     }
 
     @Override

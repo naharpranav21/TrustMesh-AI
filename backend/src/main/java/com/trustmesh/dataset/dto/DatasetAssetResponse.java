@@ -5,6 +5,8 @@ public record DatasetAssetResponse(
         String fileName,
         String sha256Hash,
         String perceptualHash,
-        Long fileSize
+        Long fileSize,
+        String citationUrl,
+        String citationDomain
 ) {
 }

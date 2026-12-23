@@ -89,7 +89,14 @@ public class ModelIntegrityService {
                         "Either a model artifact file or sha256Fingerprint is required"
                 );
             }
-            sha256Fingerprint = suppliedHash.toLowerCase(Locale.ROOT);
+            String normalizedHex = suppliedHash.trim().toLowerCase(Locale.ROOT);
+            if (!normalizedHex.matches("^[a-f0-9]{64}$")) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "sha256Fingerprint must be a valid 64-character hexadecimal SHA-256 digest"
+                );
+            }
+            sha256Fingerprint = normalizedHex;
         }
 
         boolean signatureVerified = verifyOptionalSignature(

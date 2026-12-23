@@ -1,44 +1,58 @@
 # TrustMesh AI
 
-End-to-end cryptographic provenance, dataset integrity, model governance, and inference drift monitoring platform.
+Multi-tenant cryptographic AI provenance, photo/dataset integrity, model approval governance, and AI Helper monitoring platform.
 
 ## Project Structure
 
 ```text
 trustmesh-ai/
-├── backend/       # Java 21 + Spring Boot 4.2.0 REST API (port 8080)
+├── agent-service/ # Python FastAPI + Google Gen AI SDK Copilot & Guardrail (.env)
+├── backend/       # Java 21 + Spring Boot 4.2.0 REST API, JWT Auth & RBAC (port 8080)
 ├── frontend/      # React + Vite + Tailwind CSS frosted glass & clay UI (port 5173)
-├── database/      # Persistent H2 (PostgreSQL mode) storage & SQL schema
+├── database/      # Persistent H2 (PostgreSQL mode) storage & schema.sql
+├── test-samples/  # Real PNG image batches & .onnx binaries for manual UI testing
 ├── node_modules/  # Kept outside frontend/ and ignored by .gitignore
-└── .gitignore     # GitHub-ready ignores (node_modules, target, dist, *.db)
+└── .gitignore     # Ignores .env, .venv, node_modules, target, dist, *.db
 ```
 
-## Run in VS Code (2 Terminals)
+## Configure Gemini API Key
 
-### Terminal 1 — Start Backend (`http://localhost:8080`)
+Edit `agent-service/.env` and paste your Google Gemini API key:
 
-```bash
-cd backend
-export JAVA_HOME="/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home"
-./mvnw spring-boot:run
+```env
+GEMINI_API_KEY=your-gemini-api-key
+GEMINI_MODEL=gemini-3.1-flash-lite
+TRUSTMESH_BACKEND_URL=http://127.0.0.1:8080
 ```
 
-### Terminal 2 — Start Frontend (`http://localhost:5173`)
+*(Never commit `.env` — it is ignored by `.gitignore`. If `GEMINI_API_KEY` is blank, the helper runs in deterministic fallback mode while still checking live Spring Boot telemetry.)*
+
+## Run in VS Code (3 Terminals — Short Commands)
+
+Open 3 terminals at the project root:
 
 ```bash
-cd frontend
-npm run dev
+# Terminal 1 — Python AI Helper (http://127.0.0.1:8000)
+npm run agent
+
+# Terminal 2 — Spring Boot Backend (http://localhost:8080)
+npm run backend
+
+# Terminal 3 — React Frontend (http://localhost:5173)
+npm start
 ```
 
-*(On a fresh clone where `node_modules` does not exist yet, run `npm --prefix frontend install --install-strategy=hoisted` or `cd frontend && npm install --prefix ..` to keep `node_modules/` outside `frontend/`.)*
+*(You can also run `cd frontend && npm start` or `npm test` at root to run Python pytest, Maven tests, Vite build, and oxlint together.)*
 
-## Run Tests & Build
+## Verification Tests & Build
 
 ```bash
-# Backend unit & integration tests
+# Python FastAPI agent & guardrail tests
+cd agent-service && .venv/bin/pytest -v
+
+# Backend unit, security & multi-tenant tests
 cd backend && ./mvnw test
 
 # Frontend production build & lint
 cd frontend && npm run build && npm run lint
 ```
-made by pranav jain

@@ -74,7 +74,8 @@ const FALLBACK_MODELS = [
 
 function normalizeModels(raw) {
   const list = Array.isArray(raw) ? raw : raw?.models ?? raw?.items
-  if (!Array.isArray(list) || list.length === 0) return FALLBACK_MODELS
+  if (!Array.isArray(list)) return FALLBACK_MODELS
+  if (list.length === 0) return []
 
   return list.map((item, idx) => {
     const rsaVerified = Boolean(
@@ -112,7 +113,7 @@ function RegisterModelModal({ datasetOptions, onClose, onRegistered }) {
   const [modelName, setModelName] = useState('')
   const [versionTag, setVersionTag] = useState('')
   const [datasetVersion, setDatasetVersion] = useState(
-    datasetOptions[0] ?? 'fin-risk-train · v1'
+    datasetOptions[0] ?? ''
   )
   const [contributor, setContributor] = useState('')
   const [artifactFile, setArtifactFile] = useState(null)
@@ -213,7 +214,7 @@ function RegisterModelModal({ datasetOptions, onClose, onRegistered }) {
                 list="trustmesh-dataset-versions"
                 value={datasetVersion}
                 onChange={(e) => setDatasetVersion(e.target.value)}
-                placeholder="e.g. fin-risk-train · v1"
+                placeholder="e.g. kaggle-traffic-signs · v1"
                 className="clay-input w-full rounded-xl px-3 py-2 text-sm"
               />
               <datalist id="trustmesh-dataset-versions">
@@ -476,8 +477,8 @@ export default function ModelRegistryView() {
     user?.role === 'SECURITY_APPROVER' || user?.role === 'ORG_ADMIN'
   const isAuditor = user?.role === 'AUDITOR'
 
-  const [models, setModels] = useState(FALLBACK_MODELS)
-  const [datasetOptions, setDatasetOptions] = useState(['fin-risk-train · v1'])
+  const [models, setModels] = useState([])
+  const [datasetOptions, setDatasetOptions] = useState([])
   const [isUsingFallback, setIsUsingFallback] = useState(false)
   const [showRegisterModal, setShowRegisterModal] = useState(false)
   const [verifyTargetModel, setVerifyTargetModel] = useState(null)
@@ -643,6 +644,17 @@ export default function ModelRegistryView() {
       </div>
 
       {/* Model Cards Grid */}
+      {models.length === 0 ? (
+        <GlassCard
+          title="No AI Brains Registered Yet"
+          subtitle="Start by verifying a dataset in Check Training Photos, then register your model file here"
+        >
+          <div className="py-4 text-center text-sm text-[#24484b]">
+            Click <span className="font-semibold text-[#132a2c]">+ Add New AI Brain</span> above to upload a model artifact (for example{' '}
+            <code className="font-mono text-xs bg-white/70 px-1.5 py-0.5 rounded">test-samples/models/model_v1_valid.onnx</code>).
+          </div>
+        </GlassCard>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
         {models.map((model) => (
           <GlassCard
@@ -742,6 +754,7 @@ export default function ModelRegistryView() {
           </GlassCard>
         ))}
       </div>
+      )}
 
       {showRegisterModal && (
         <RegisterModelModal

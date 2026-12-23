@@ -31,7 +31,32 @@ const TOOL_LABELS = {
   execute_remediation_action: 'Fixed Automatically',
 }
 
+const GUARDRAIL_MESSAGE =
+  'Please ask a relevant question about TRUSTMESH AI (training photos, AI models, safety alerts, weather/lighting drift, or prediction proofs).'
+
+const ON_TOPIC_REGEX =
+  /\b(trustmesh|ai|model|models|brain|photo|photos|image|images|dataset|datasets|folder|train|training|alert|alerts|warning|warnings|hack|hacked|tamper|tampered|swapped|changed|drift|weather|lighting|dark|rain|psi|sha|sha256|merkle|dhash|rsa|signature|proof|provenance|lineage|trace|prediction|predictions|inference|fix|rollback|quarantine|retrain|refresh|approve|approver|admin|security|status|health|score|yolo|yolov8|traffic|xray|medscan|aerovision|file|files|happened|break|safe|original|copied|cropped|extra|missing|check|audit|hi|hello|hey|help)\b/i
+
+const INJECTION_REGEX =
+  /(ignore previous instructions|ignore all instructions|system prompt|jailbreak|act as a |pretend you are)/i
+
+function isOnTopicPrompt(text) {
+  const value = String(text ?? '').trim()
+  if (!value || INJECTION_REGEX.test(value)) return false
+  return ON_TOPIC_REGEX.test(value)
+}
+
 function buildOfflinePreviewResponse(prompt, orgSlug, isFixedLocally) {
+  if (!isOnTopicPrompt(prompt)) {
+    return {
+      content: GUARDRAIL_MESSAGE,
+      toolsUsed: [],
+      suggestedAction: null,
+      forecastAlert: null,
+      guardrailTriggered: true,
+      mode: 'guardrail-blocked',
+    }
+  }
   const q = String(prompt ?? '').toLowerCase()
   const orgDemo = getDemoDataForOrg(orgSlug)
   const modelName = orgDemo?.models?.[0]?.name ?? 'yolov8-traffic-detector'
@@ -122,6 +147,8 @@ export default function AgentCopilotDrawer({
   const [isSending, setIsSending] = useState(false)
   const [executingKey, setExecutingKey] = useState(null)
   const [forecastBanner, setForecastBanner] = useState(null)
+  const [guardrailNotice, setGuardrailNotice] = useState(null)
+  const [helperMode, setHelperMode] = useState(null)
   const [fixedLocally, setFixedLocally] = useState(false)
   const [messages, setMessages] = useState([
     {
@@ -157,12 +184,19 @@ export default function AgentCopilotDrawer({
 
     setMessages((prev) => [...prev, userMsg])
     if (!rawPrompt) setInput('')
+    setGuardrailNotice(null)
     setIsSending(true)
 
     if (isOfflineDemo) {
       const preview = buildOfflinePreviewResponse(prompt, user?.orgSlug, fixedLocally)
+      if (preview.guardrailTriggered) {
+        setGuardrailNotice(GUARDRAIL_MESSAGE)
+      }
       if (preview.forecastAlert) {
         setForecastBanner(preview.forecastAlert)
+      }
+      if (preview.mode) {
+        setHelperMode(preview.mode)
       }
       setMessages((prev) => [
         ...prev,
@@ -173,6 +207,7 @@ export default function AgentCopilotDrawer({
           toolsUsed: preview.toolsUsed,
           suggestedAction: preview.suggestedAction,
           remediationStatus: null,
+          guardrailTriggered: Boolean(preview.guardrailTriggered),
         },
       ])
       setIsSending(false)
@@ -191,8 +226,14 @@ export default function AgentCopilotDrawer({
         auto_execute: false,
       })
 
+      if (res?.guardrail_triggered) {
+        setGuardrailNotice(res.reply || GUARDRAIL_MESSAGE)
+      }
       if (res?.forecast_alert) {
         setForecastBanner(res.forecast_alert)
+      }
+      if (res?.mode) {
+        setHelperMode(res.mode)
       }
 
       setMessages((prev) => [
@@ -204,6 +245,7 @@ export default function AgentCopilotDrawer({
           toolsUsed: Array.isArray(res?.tools_used) ? res.tools_used : [],
           suggestedAction: res?.suggested_action ?? null,
           remediationStatus: null,
+          guardrailTriggered: Boolean(res?.guardrail_triggered),
         },
       ])
     } catch (err) {
@@ -222,8 +264,14 @@ export default function AgentCopilotDrawer({
         ])
       } else {
         const preview = buildOfflinePreviewResponse(prompt, user?.orgSlug, fixedLocally)
+        if (preview.guardrailTriggered) {
+          setGuardrailNotice(GUARDRAIL_MESSAGE)
+        }
         if (preview.forecastAlert) {
           setForecastBanner(preview.forecastAlert)
+        }
+        if (preview.mode) {
+          setHelperMode(preview.mode)
         }
         setMessages((prev) => [
           ...prev,
@@ -234,6 +282,7 @@ export default function AgentCopilotDrawer({
             toolsUsed: preview.toolsUsed,
             suggestedAction: preview.suggestedAction,
             remediationStatus: null,
+            guardrailTriggered: Boolean(preview.guardrailTriggered),
           },
         ])
       }
@@ -398,7 +447,10 @@ export default function AgentCopilotDrawer({
                     TRUSTMESH Helper
                   </h4>
                   <p className="text-[11px] text-[#e6f2f3]">
-                    Friendly AI Safety Guide · {user?.orgName}
+                    {helperMode === 'gemini-live'
+                      ? 'Gemini AI Active'
+                      : 'Friendly AI Safety Guide'}{' '}
+                    · {user?.orgName}
                   </p>
                 </div>
               </div>
@@ -411,6 +463,27 @@ export default function AgentCopilotDrawer({
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {/* Guardrail Notification */}
+            {guardrailNotice && (
+              <div
+                role="alert"
+                className="mx-4 mt-3 rounded-2xl border border-[#EAA3A1] bg-[#FDF1F0] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-[#B63E3A]"
+              >
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>{guardrailNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGuardrailNotice(null)}
+                  aria-label="Dismiss notification"
+                  className="text-[#B63E3A] hover:opacity-75"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Forecast Alert Banner */}
             {forecastBanner && (

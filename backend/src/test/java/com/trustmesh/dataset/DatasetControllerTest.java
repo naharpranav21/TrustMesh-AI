@@ -1,6 +1,7 @@
 package com.trustmesh.dataset;
 
 import com.trustmesh.auth.security.JwtAuthFilter;
+import com.trustmesh.provenance.repository.SecurityIncidentRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,6 +44,9 @@ class DatasetControllerTest {
 
     @Autowired
     private JwtAuthFilter jwtAuthFilter;
+
+    @Autowired
+    private SecurityIncidentRepository securityIncidentRepository;
 
     private MockMvc mockMvc;
     private String authHeader;
@@ -193,6 +197,61 @@ class DatasetControllerTest {
                 .andExpect(jsonPath("$.files[*].category", hasItem("NEAR_DUPLICATE")))
                 .andExpect(jsonPath("$.files[*].category", hasItem("ADDED")))
                 .andExpect(jsonPath("$.files[*].category", hasItem("DELETED")));
+    }
+
+    @Test
+    void rejectsWikipediaAndUnverifiedSourceWith422AndLogsIncident() throws Exception {
+        byte[] imgA = buildPatternPng(1, false, false);
+        long incidentsBefore = securityIncidentRepository.count();
+
+        MvcResult result = mockMvc.perform(multipart("/api/datasets/register")
+                        .file(new MockMultipartFile("files", "wiki_car.png", "image/png", imgA))
+                        .header("Authorization", authHeader)
+                        .param("datasetName", "wiki-cars-dataset")
+                        .param("sourceClaim", "Scraped from https://en.wikipedia.org/wiki/Car")
+                        .param("contributor", "tester@trustmesh.ai"))
+                .andExpect(status().isUnprocessableEntity())
+                .andReturn();
+
+        String errorReason = result.getResolvedException() != null ? result.getResolvedException().getMessage() : "";
+        assertTrue(errorReason.contains("Data Verification Failed"));
+        assertTrue(errorReason.contains("Unverified data has been removed and blocked"));
+        assertEquals(incidentsBefore + 1, securityIncidentRepository.count());
+        assertTrue(securityIncidentRepository.findAll().stream()
+                .anyMatch(inc -> "UNVERIFIED_DATA_REJECTED".equals(inc.getIncidentType())
+                        && "HIGH".equals(inc.getSeverity())
+                        && inc.getTitle().contains("wiki-cars-dataset")));
+    }
+
+    @Test
+    void verifiedDatasetPersistsCitationsAndAutoRemovesUnverifiedFiles() throws Exception {
+        byte[] cleanBytes = buildPatternPng(1, false, false);
+        byte[] fakeWikiBytes = buildPatternPng(2, false, false);
+
+        MvcResult created = mockMvc.perform(multipart("/api/datasets/register")
+                        .file(new MockMultipartFile("files", "clean_sample_1.png", "image/png", cleanBytes))
+                        .file(new MockMultipartFile("files", "fake_wiki_data.png", "image/png", fakeWikiBytes))
+                        .header("Authorization", authHeader)
+                        .param("datasetName", "trusted-traffic-benchmark")
+                        .param("sourceClaim", "Traffic camera benchmark dataset from data.gov.in and IEEE ITS guidelines")
+                        .param("contributor", "engineer@aerovision.ai"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.verificationStatus").value("AI_VERIFIED"))
+                .andExpect(jsonPath("$.citations").isNotEmpty())
+                .andExpect(jsonPath("$.rejectedFiles[0].fileName").value("fake_wiki_data.png"))
+                .andReturn();
+
+        long datasetId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asLong();
+
+        mockMvc.perform(get("/api/datasets/{id}/versions", datasetId)
+                        .header("Authorization", authHeader))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].assetCount").value(1))
+                .andExpect(jsonPath("$[0].assets", hasSize(1)))
+                .andExpect(jsonPath("$[0].assets[0].fileName").value("clean_sample_1.png"))
+                .andExpect(jsonPath("$[0].assets[0].citationUrl").isNotEmpty())
+                .andExpect(jsonPath("$[0].assets[0].citationDomain").isNotEmpty())
+                .andExpect(jsonPath("$[0].citations").isNotEmpty());
     }
 
     private byte[] buildPatternPng(int mode, boolean slightTweak, boolean inverted) throws Exception {
