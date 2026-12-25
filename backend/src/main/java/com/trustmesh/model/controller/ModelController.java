@@ -1,6 +1,7 @@
 package com.trustmesh.model.controller;
 
 import com.trustmesh.model.dto.ModelIntegrityResponse;
+import com.trustmesh.model.dto.ModelVerificationRecordResponse;
 import com.trustmesh.model.dto.ModelVersionResponse;
 import com.trustmesh.model.dto.RegisterModelRequest;
 import com.trustmesh.model.dto.VerifyModelIntegrityRequest;
@@ -33,9 +34,19 @@ public class ModelController {
         return modelIntegrityService.listModels();
     }
 
+    @GetMapping("/history")
+    public List<ModelVerificationRecordResponse> listAllHistory() {
+        return modelIntegrityService.listAllOrgHistory();
+    }
+
     @GetMapping("/{versionId}")
     public ModelVersionResponse getModel(@PathVariable Long versionId) {
         return modelIntegrityService.getModel(versionId);
+    }
+
+    @GetMapping("/{versionId}/history")
+    public List<ModelVerificationRecordResponse> listModelHistory(@PathVariable Long versionId) {
+        return modelIntegrityService.listModelHistory(versionId);
     }
 
     @PostMapping(value = "/register", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

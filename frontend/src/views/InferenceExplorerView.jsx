@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ChevronRight, Play, Sparkles } from 'lucide-react'
+import { ChevronRight, Play, Sparkles, TrendingUp } from 'lucide-react'
 import CopyHashButton from '../components/CopyHashButton'
 import GlassCard from '../components/GlassCard'
 import LineageDrawer from '../components/LineageDrawer'
@@ -7,7 +7,7 @@ import ModalShell from '../components/ModalShell'
 import StatusBadge from '../components/StatusBadge'
 import { MagneticButton } from '@/components/core/magnetic'
 import {
-  getDemoDataForOrg,
+  getDriftAnalysis,
   getInferences,
   getModels,
   logInference,
@@ -16,10 +16,10 @@ import { useAuth } from '../context/useAuth'
 import { formatTimestamp, truncateHash } from '../utils/formatters'
 
 const STATUS_FILTERS = [
-  { id: 'ALL', label: 'All Checks' },
-  { id: 'TRUSTED', label: 'Safe & Original' },
-  { id: 'DRIFT_DETECTED', label: 'Weather / Lighting Changed' },
-  { id: 'MODEL_MISMATCH', label: 'File Changed / Hacked!' },
+  { id: 'ALL', label: 'All Inferences' },
+  { id: 'TRUSTED', label: 'Trusted' },
+  { id: 'DRIFT_DETECTED', label: 'Drift Detected' },
+  { id: 'MODEL_MISMATCH', label: 'Integrity Mismatch' },
 ]
 
 const EXPECTED_MODEL_HASH =
@@ -82,95 +82,16 @@ function buildSimulationPresets(models) {
   ]
 }
 
-const FALLBACK_INFERENCES = [
-  {
-    id: 'INF-9084',
-    timestamp: '2026-12-03T14:52:10Z',
-    modelName: 'credit-scorer',
-    modelVersion: 'v2.4.0',
-    inputSha256:
-      '3a7f902e81b4c6d5f1029a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d',
-    prediction: 'LOW_RISK',
-    confidence: 0.96,
-    environment: 'prod-us-east-1a',
-    status: 'TRUSTED',
-    datasetName: 'fin-risk-train',
-    datasetVersion: 'v4',
-    expectedModelSha256: EXPECTED_MODEL_HASH,
-    runtimeModelSha256: EXPECTED_MODEL_HASH,
-    datasetContributor: 'a.sharma@trustmesh.ai',
-    modelContributor: 'm.chen@trustmesh.ai',
-  },
-  {
-    id: 'INF-9083',
-    timestamp: '2026-12-03T14:41:02Z',
-    modelName: 'credit-scorer',
-    modelVersion: 'v2.4.0',
-    inputSha256:
-      '7c31b0492fa8e6d1095a22c4f8b703d19a6e44b28f01c7d35e9a20b4c6f81234',
-    prediction: 'REVIEW_QUEUE',
-    confidence: 0.62,
-    environment: 'prod-us-east-1b',
-    status: 'DRIFT_DETECTED',
-    datasetName: 'fin-risk-train',
-    datasetVersion: 'v4',
-    expectedModelSha256: EXPECTED_MODEL_HASH,
-    runtimeModelSha256: EXPECTED_MODEL_HASH,
-    datasetContributor: 'a.sharma@trustmesh.ai',
-    modelContributor: 'm.chen@trustmesh.ai',
-  },
-  {
-    id: 'INF-9081',
-    timestamp: '2026-12-08T14:15:44Z',
-    modelName: 'yolov8-traffic-detector',
-    modelVersion: 'v1.0.0',
-    inputSha256:
-      '91e0f4c82b73a51d6082c9e4a1f3b7d5029e8a6c4b1d3f5a7e902468ace13579',
-    prediction: 'VEHICLE_DETECTED',
-    confidence: 0.99,
-    environment: 'edge-cam-junction-4',
-    status: 'MODEL_MISMATCH',
-    datasetName: 'traffic-cam-v1',
-    datasetVersion: 'v1',
-    expectedModelSha256:
-      '2d90b7a41e8c63f0915a72d4c8e1b0637f94a21d8c5e30b7a941d62f08e3c590',
-    runtimeModelSha256:
-      'deadbeef77c2a91f008d4b2219e8c3a5019f47b8220c14d9e8a71234f09b9999',
-    datasetContributor: 'r.patel@trustmesh.ai',
-    modelContributor: 'r.patel@trustmesh.ai',
-  },
-  {
-    id: 'INF-9078',
-    timestamp: '2026-12-03T13:49:18Z',
-    modelName: 'claims-vision-ocr',
-    modelVersion: 'v3.1.0-rc2',
-    inputSha256:
-      '4b8d1c2e7f09a365b4c2d1e0f8a9b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0',
-    prediction: 'VALID_CLAIM',
-    confidence: 0.91,
-    environment: 'prod-ap-south-1',
-    status: 'TRUSTED',
-    datasetName: 'claims-vision-ocr',
-    datasetVersion: 'v3',
-    expectedModelSha256:
-      '5a12f48e9c701b33d6e2a0948c7b15f039d4e82a10c6b7f54d91e20a8c3b4d12',
-    runtimeModelSha256:
-      '5a12f48e9c701b33d6e2a0948c7b15f039d4e82a10c6b7f54d91e20a8c3b4d12',
-    datasetContributor: 'm.chen@trustmesh.ai',
-    modelContributor: 'm.chen@trustmesh.ai',
-  },
-]
-
 function normalizeInferences(raw) {
   const list = Array.isArray(raw) ? raw : raw?.inferences ?? raw?.items
-  if (!Array.isArray(list)) return FALLBACK_INFERENCES
+  if (!Array.isArray(list)) return []
   if (list.length === 0) return []
 
   return list.map((item, idx) => ({
     id: item.id ?? item.inferenceId ?? `INF-${9000 + idx}`,
     timestamp: item.timestamp ?? item.createdAt ?? new Date().toISOString(),
-    modelName: item.modelName ?? item.model?.name ?? 'credit-scorer',
-    modelVersion: item.modelVersion ?? item.model?.versionTag ?? 'v2.4.0',
+    modelName: item.modelName ?? item.model?.name ?? 'unknown-model',
+    modelVersion: item.modelVersion ?? item.model?.versionTag ?? 'v1.0.0',
     inputSha256: item.inputSha256 ?? item.inputFingerprint ?? item.inputHash ?? '—',
     prediction: item.prediction ?? item.predictionLabel ?? 'UNKNOWN',
     confidence: Math.max(
@@ -188,6 +109,12 @@ function normalizeInferences(raw) {
     runtimeModelSha256: item.runtimeModelSha256,
     datasetContributor: item.datasetContributor,
     modelContributor: item.modelContributor,
+    zScoreConfidence: item.zScoreConfidence ?? null,
+    zScoreBrightness: item.zScoreBrightness ?? null,
+    psiConfidence: item.psiConfidence ?? null,
+    psiBrightness: item.psiBrightness ?? null,
+    driftReason: item.driftReason ?? null,
+    simulated: Boolean(item.simulated),
   }))
 }
 
@@ -213,6 +140,7 @@ function SimulateInferenceModal({ models, onClose, onLogged }) {
   )
   const [inputSha256, setInputSha256] = useState(presets[0].inputSha256)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
 
   const applyPreset = (preset) => {
     setScenario(preset.id)
@@ -229,6 +157,7 @@ function SimulateInferenceModal({ models, onClose, onLogged }) {
   const handleSubmit = async (event) => {
     event.preventDefault()
     setIsSubmitting(true)
+    setErrorMessage('')
 
     const parsedConfidence = Math.max(
       0,
@@ -244,40 +173,18 @@ function SimulateInferenceModal({ models, onClose, onLogged }) {
       environment: environment.trim(),
       runtimeModelSha256: runtimeModelSha256.trim(),
       inputSha256: inputSha256.trim(),
-      simulatedScenario: scenario,
-      status: scenario,
+      simulated: true,
     }
 
     try {
       const response = await logInference(payload)
-      onLogged({ created: response, offline: false })
-    } catch {
-      const derivedStatus =
-        runtimeModelSha256.trim().toLowerCase() !== EXPECTED_MODEL_HASH &&
-        scenario === 'MODEL_MISMATCH'
-          ? 'MODEL_MISMATCH'
-          : scenario
-
-      onLogged({
-        offline: true,
-        created: {
-          id: `INF-${Math.floor(1000 + Math.random() * 8999)}`,
-          timestamp: new Date().toISOString(),
-          modelName: payload.modelName,
-          modelVersion: payload.modelVersion,
-          inputSha256: payload.inputSha256,
-          prediction: payload.prediction,
-          confidence: parsedConfidence,
-          environment: payload.environment,
-          status: derivedStatus,
-          expectedModelSha256: EXPECTED_MODEL_HASH,
-          runtimeModelSha256: payload.runtimeModelSha256,
-          datasetName: 'fin-risk-train',
-          datasetVersion: 'v4',
-          datasetContributor: 'a.sharma@trustmesh.ai',
-          modelContributor: 'm.chen@trustmesh.ai',
-        },
-      })
+      onLogged({ created: response })
+    } catch (err) {
+      setErrorMessage(
+        err?.response?.data?.message ||
+          err?.response?.data?.error ||
+          'Failed to log simulated inference — ensure target model exists and backend is running.'
+      )
     } finally {
       setIsSubmitting(false)
     }
@@ -285,11 +192,16 @@ function SimulateInferenceModal({ models, onClose, onLogged }) {
 
   return (
     <ModalShell
-      title="Test a Live AI Prediction"
-      subtitle="Try sending a normal prediction, a weather/lighting shift, or a swapped AI file"
+      title="Simulate Inference Event (Testing Only)"
+      subtitle="Clearly labeled simulation payload sent to Java DriftAnalysisService — not connected to a live ML inference engine"
       maxWidthClass="max-w-xl"
       onClose={onClose}
     >
+      {errorMessage && (
+        <div className="mb-3 rounded-xl border border-[#EAA3A1] bg-[#FDF1F0] px-3.5 py-2.5 text-xs font-semibold text-[#B63E3A]">
+          {errorMessage}
+        </div>
+      )}
       {/* Scenario Presets */}
       <div className="mb-4 space-y-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
@@ -473,23 +385,40 @@ export default function InferenceExplorerView() {
 
   const [inferences, setInferences] = useState([])
   const [models, setModels] = useState([])
+  const [driftAnalysis, setDriftAnalysis] = useState(null)
+  const [selectedModelId, setSelectedModelId] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [selectedInference, setSelectedInference] = useState(null)
   const [showSimulateModal, setShowSimulateModal] = useState(false)
   const [isUsingFallback, setIsUsingFallback] = useState(false)
   const [feedback, setFeedback] = useState(null)
 
+  const refreshDrift = useCallback(async (modelVersionId) => {
+    try {
+      const params = modelVersionId ? { modelVersionId } : undefined
+      const analysis = await getDriftAnalysis(params)
+      setDriftAnalysis(analysis)
+    } catch {
+      setDriftAnalysis(null)
+    }
+  }, [])
+
   const refreshInferences = useCallback(async () => {
     try {
       const data = await getInferences()
       setInferences(normalizeInferences(data))
       setIsUsingFallback(false)
-    } catch {
-      const orgInferences = getDemoDataForOrg(user?.orgSlug).inferences
-      setInferences(normalizeInferences(orgInferences))
+      await refreshDrift(selectedModelId)
+    } catch (err) {
       setIsUsingFallback(true)
+      setFeedback({
+        tone: 'crimson',
+        message:
+          err?.response?.data?.message ||
+          'Unable to load inference logs from Spring Boot backend.',
+      })
     }
-  }, [user?.orgSlug])
+  }, [refreshDrift, selectedModelId])
 
   useEffect(() => {
     let cancelled = false
@@ -500,11 +429,16 @@ export default function InferenceExplorerView() {
         setInferences(normalizeInferences(data))
         setIsUsingFallback(false)
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return
-        const orgInferences = getDemoDataForOrg(user?.orgSlug).inferences
-        setInferences(normalizeInferences(orgInferences))
+        setInferences([])
         setIsUsingFallback(true)
+        setFeedback({
+          tone: 'crimson',
+          message:
+            err?.response?.data?.message ||
+            'Unable to connect to Spring Boot backend for inference monitoring.',
+        })
       })
 
     getModels()
@@ -512,9 +446,20 @@ export default function InferenceExplorerView() {
         if (cancelled) return
         const list = Array.isArray(data) ? data : data?.models ?? []
         setModels(list)
+        if (list.length > 0) {
+          setSelectedModelId(String(list[0].id))
+        }
       })
       .catch(() => {
-        // Ignore model lookup errors in offline mode
+        // Optional model list
+      })
+
+    getDriftAnalysis()
+      .then((analysis) => {
+        if (!cancelled) setDriftAnalysis(analysis)
+      })
+      .catch(() => {
+        // Ignore if backend unavailable
       })
 
     return () => {
@@ -526,22 +471,12 @@ export default function InferenceExplorerView() {
     setSelectedInference(null)
   }, [])
 
-  const handleSimulatedLogged = async ({ created, offline }) => {
+  const handleSimulatedLogged = async () => {
     setShowSimulateModal(false)
-    if (offline) {
-      setInferences((prev) => [created, ...prev])
-      setIsUsingFallback(true)
-      setFeedback({
-        tone: 'amber',
-        message: `Backend offline — logged simulated ${created.status} event (${created.id}) in local preview.`,
-      })
-      return
-    }
-
     await refreshInferences()
     setFeedback({
       tone: 'emerald',
-      message: 'Inference event logged to TrustMesh provenance ledger.',
+      message: 'Simulated inference event evaluated by Java DriftAnalysisService and persisted.',
     })
   }
 
@@ -594,6 +529,8 @@ export default function InferenceExplorerView() {
               className={`text-xs font-semibold ${
                 feedback.tone === 'emerald'
                   ? 'text-[#1D6B52]'
+                  : feedback.tone === 'crimson'
+                  ? 'text-[#B63E3A]'
                   : 'text-[#7A3E06]'
               }`}
             >
@@ -605,24 +542,110 @@ export default function InferenceExplorerView() {
             title={
               isAuditor
                 ? 'AUDITOR role has read-only access'
-                : 'Simulate an inference event'
+                : 'Send a labeled simulation inference event'
             }
             onClick={() => setShowSimulateModal(true)}
             className="clay-button inline-flex items-center rounded-2xl px-4 py-2 text-sm font-semibold text-[#132a2c] disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Play className="h-3.5 w-3.5 stroke-[1.75]" />
-            <span>Test a Live Prediction</span>
+            <span>Simulate Inference</span>
           </MagneticButton>
         </div>
       </div>
 
-      {/* Live AI History Table */}
+      {/* Java Statistical Drift & PSI Analysis */}
+      {driftAnalysis && (
+        <GlassCard
+          title="Java Drift & PSI Baseline Analysis"
+          subtitle={driftAnalysis.summary}
+          action={
+            <div className="flex items-center gap-2">
+              {models.length > 0 && (
+                <select
+                  value={selectedModelId}
+                  onChange={(e) => {
+                    const nextId = e.target.value
+                    setSelectedModelId(nextId)
+                    refreshDrift(nextId)
+                  }}
+                  className="clay-input rounded-xl px-2.5 py-1 text-xs font-mono"
+                >
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.modelName ?? m.name} ({m.versionTag})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <StatusBadge
+                status={
+                  driftAnalysis.status === 'CRITICAL_BREACH'
+                    ? 'FLAGGED'
+                    : driftAnalysis.status === 'MODERATE_DRIFT'
+                    ? 'DRIFT'
+                    : driftAnalysis.status === 'INSUFFICIENT_DATA'
+                    ? 'PENDING'
+                    : 'VERIFIED'
+                }
+                label={driftAnalysis.status}
+              />
+            </div>
+          }
+        >
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-xl bg-[#e6f2f3]/70 border border-white/65 p-3">
+              <div className="text-[11px] font-semibold text-[#24484b]">Confidence Baseline</div>
+              <div className="mt-1 font-mono font-bold text-[#132a2c]">
+                μ={Number(driftAnalysis.confidenceMean).toFixed(3)} · σ={Number(driftAnalysis.confidenceStdDev).toFixed(4)}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#24484b]">
+                {driftAnalysis.baselineSampleCount} trusted baseline samples · ±{driftAnalysis.zScoreThreshold}σ cutoff
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#e6f2f3]/70 border border-white/65 p-3">
+              <div className="text-[11px] font-semibold text-[#24484b]">Brightness Baseline</div>
+              <div className="mt-1 font-mono font-bold text-[#132a2c]">
+                μ={Number(driftAnalysis.brightnessMean).toFixed(1)} · σ={Number(driftAnalysis.brightnessStdDev).toFixed(2)}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#24484b]">
+                Window PSI: {Number(driftAnalysis.psiBrightness10).toFixed(4)}
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#e6f2f3]/70 border border-white/65 p-3">
+              <div className="text-[11px] font-semibold text-[#24484b]">Sliding Window PSI</div>
+              <div className="mt-1 font-mono font-bold text-[#132a2c]">
+                PSI₁₀={Number(driftAnalysis.psi_10).toFixed(4)} · PSI₂₀={Number(driftAnalysis.psi_20).toFixed(4)}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#24484b]">
+                Cutoffs: {driftAnalysis.moderateThreshold} (mod) / {driftAnalysis.criticalThreshold} (crit)
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#e6f2f3]/70 border border-white/65 p-3">
+              <div className="flex items-center gap-1 text-[11px] font-semibold text-[#24484b]">
+                <TrendingUp className="h-3.5 w-3.5" />
+                <span>Drift Velocity &amp; ETA</span>
+              </div>
+              <div className="mt-1 font-mono font-bold text-[#132a2c]">
+                {Number(driftAnalysis.driftVelocityPerHour).toFixed(4)} / hr
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#24484b]">
+                Critical ETA:{' '}
+                {driftAnalysis.hoursToCriticalBreach != null
+                  ? `${driftAnalysis.hoursToCriticalBreach}h`
+                  : 'No breach trend'}
+              </div>
+            </div>
+          </div>
+        </GlassCard>
+      )}
+
+      {/* Inference Monitoring Table */}
       <GlassCard
-        title="Live AI History"
-        subtitle="Click any prediction below to open its 4-step AI Proof Card"
+        title="Inference Monitoring Log"
+        subtitle="Click any row to open its 4-step cryptographic provenance trace (simulated events are clearly labeled)"
         action={
           <span className="rounded-full bg-[#e6f2f3]/75 border border-white/65 px-2.5 py-1 font-mono text-[11px] font-medium text-[#132a2c]">
-            {filteredInferences.length} predictions
+            {filteredInferences.length} events
           </span>
         }
       >
@@ -630,13 +653,13 @@ export default function InferenceExplorerView() {
           <table className="w-full text-left text-xs">
             <thead className="text-[#24484b] border-b border-[#659da0]/35">
               <tr>
-                <th className="pb-3 pr-4 font-semibold">When</th>
-                <th className="pb-3 pr-4 font-semibold">AI Brain Used</th>
-                <th className="pb-3 pr-4 font-semibold">Input Photo ID</th>
-                <th className="pb-3 pr-4 font-semibold">AI Answer &amp; Certainty</th>
-                <th className="pb-3 pr-4 font-semibold">Server / Computer</th>
-                <th className="pb-3 pr-4 font-semibold">Safety Check</th>
-                <th className="pb-3 text-right font-semibold" aria-label="AI Proof Card" />
+                <th className="pb-3 pr-4 font-semibold">Timestamp</th>
+                <th className="pb-3 pr-4 font-semibold">AI Model</th>
+                <th className="pb-3 pr-4 font-semibold">Input Hash</th>
+                <th className="pb-3 pr-4 font-semibold">Prediction &amp; Confidence</th>
+                <th className="pb-3 pr-4 font-semibold">Environment</th>
+                <th className="pb-3 pr-4 font-semibold">Verification &amp; Drift</th>
+                <th className="pb-3 text-right font-semibold" aria-label="Provenance Trace" />
               </tr>
             </thead>
             <tbody className="divide-y divide-[#659da0]/25">
@@ -711,7 +734,21 @@ export default function InferenceExplorerView() {
                         {row.environment}
                       </td>
                       <td className="py-3.5 pr-4 whitespace-nowrap">
-                        <StatusBadge status={row.status} />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge status={row.status} />
+                          {row.simulated && (
+                            <span className="rounded-full bg-white/80 border border-[#659da0]/40 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#24484b]">
+                              SIMULATED
+                            </span>
+                          )}
+                        </div>
+                        {(row.zScoreConfidence != null || row.driftReason) && (
+                          <div className="mt-1 max-w-[260px] truncate font-mono text-[10px] text-[#24484b]" title={row.driftReason ?? ''}>
+                            {row.zScoreConfidence != null
+                              ? `z_conf=${Number(row.zScoreConfidence).toFixed(2)} · z_bright=${Number(row.zScoreBrightness ?? 0).toFixed(2)} · PSI=${Number(row.psiConfidence ?? 0).toFixed(3)}`
+                              : row.driftReason}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 text-right text-[#24484b]">
                         <ChevronRight className="inline h-4 w-4 stroke-[1.75]" />

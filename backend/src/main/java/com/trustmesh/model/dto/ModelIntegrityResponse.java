@@ -1,6 +1,9 @@
 package com.trustmesh.model.dto;
 
+import java.time.Instant;
+
 public record ModelIntegrityResponse(
+        Long verificationId,
         Long versionId,
         String modelName,
         String versionTag,
@@ -11,6 +14,7 @@ public record ModelIntegrityResponse(
         String expectedSha256,
         String actualSha256,
         String message,
-        Long incidentId
+        Long incidentId,
+        Instant verificationTimestamp
 ) {
 }

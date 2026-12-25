@@ -3,17 +3,21 @@ package com.trustmesh.model.service;
 import com.trustmesh.auth.entity.Organization;
 import com.trustmesh.auth.entity.Role;
 import com.trustmesh.auth.repository.OrganizationRepository;
+import com.trustmesh.auth.security.AuthenticatedUser;
 import com.trustmesh.auth.security.TenantContext;
 import com.trustmesh.crypto.CryptoUtils;
 import com.trustmesh.dataset.entity.DatasetVersion;
 import com.trustmesh.dataset.repository.DatasetVersionRepository;
 import com.trustmesh.model.dto.ModelIntegrityResponse;
+import com.trustmesh.model.dto.ModelVerificationRecordResponse;
 import com.trustmesh.model.dto.ModelVersionResponse;
 import com.trustmesh.model.dto.RegisterModelRequest;
 import com.trustmesh.model.entity.AiModel;
 import com.trustmesh.model.entity.ApprovalStatus;
+import com.trustmesh.model.entity.ModelVerificationRecord;
 import com.trustmesh.model.entity.ModelVersion;
 import com.trustmesh.model.repository.AiModelRepository;
+import com.trustmesh.model.repository.ModelVerificationRecordRepository;
 import com.trustmesh.model.repository.ModelVersionRepository;
 import com.trustmesh.provenance.entity.SecurityIncident;
 import com.trustmesh.provenance.repository.SecurityIncidentRepository;
@@ -25,6 +29,7 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
@@ -37,6 +42,7 @@ public class ModelIntegrityService {
 
     private final AiModelRepository aiModelRepository;
     private final ModelVersionRepository modelVersionRepository;
+    private final ModelVerificationRecordRepository verificationRecordRepository;
     private final DatasetVersionRepository datasetVersionRepository;
     private final SecurityIncidentRepository securityIncidentRepository;
     private final OrganizationRepository organizationRepository;
@@ -76,11 +82,9 @@ public class ModelIntegrityService {
             );
         }
 
-        byte[] fileBytes = null;
         String sha256Fingerprint;
         if (artifactFile != null && !artifactFile.isEmpty()) {
-            fileBytes = readBytes(artifactFile);
-            sha256Fingerprint = CryptoUtils.sha256(fileBytes);
+            sha256Fingerprint = hashStream(artifactFile);
         } else {
             String suppliedHash = firstNonBlank(request.sha256Fingerprint(), request.sha256());
             if (suppliedHash == null) {
@@ -99,12 +103,22 @@ public class ModelIntegrityService {
             sha256Fingerprint = normalizedHex;
         }
 
-        boolean signatureVerified = verifyOptionalSignature(
-                fileBytes,
-                sha256Fingerprint,
-                request.digitalSignature(),
-                request.publicKeyPem()
-        );
+        boolean signatureSupplied = request.digitalSignature() != null && !request.digitalSignature().isBlank();
+        boolean signatureVerified = false;
+        if (signatureSupplied) {
+            signatureVerified = verifyOptionalSignature(
+                    artifactFile,
+                    sha256Fingerprint,
+                    request.digitalSignature(),
+                    request.publicKeyPem()
+            );
+            if (!signatureVerified) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Invalid RSA digital signature for model artifact"
+                );
+            }
+        }
 
         DatasetVersion linkedDatasetVersion = resolveDatasetVersion(
                 orgId,
@@ -170,15 +184,25 @@ public class ModelIntegrityService {
     @Transactional
     public ModelIntegrityResponse verifyIntegrity(Long versionId, MultipartFile file, String suppliedSha256) {
         TenantContext.requireWriteAccess();
-        Long orgId = TenantContext.requireOrgId();
-        Long userId = TenantContext.requireUserId();
+        AuthenticatedUser actor = TenantContext.require();
+        Long orgId = actor.orgId();
         ModelVersion version = findVersionOrThrow(versionId, orgId);
 
         String actualSha256;
+        String source;
         if (file != null && !file.isEmpty()) {
-            actualSha256 = CryptoUtils.sha256(readBytes(file));
+            actualSha256 = hashStream(file);
+            source = "MANUAL_UPLOAD";
         } else if (suppliedSha256 != null && !suppliedSha256.isBlank()) {
-            actualSha256 = suppliedSha256.trim().toLowerCase(Locale.ROOT);
+            String normalizedHex = suppliedSha256.trim().toLowerCase(Locale.ROOT);
+            if (!normalizedHex.matches("^[a-f0-9]{64}$")) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "sha256 must be a valid 64-character hexadecimal SHA-256 digest"
+                );
+            }
+            actualSha256 = normalizedHex;
+            source = "API_DIGEST";
         } else {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
@@ -186,9 +210,50 @@ public class ModelIntegrityService {
             );
         }
 
-        boolean matched = version.getSha256Fingerprint().equalsIgnoreCase(actualSha256);
+        return evaluateAndRecordVerification(
+                orgId,
+                actor.userId(),
+                actor.email(),
+                version,
+                actualSha256,
+                source,
+                null
+        );
+    }
+
+    @Transactional
+    public ModelIntegrityResponse evaluateAndRecordVerification(
+            Long orgId,
+            Long actorUserId,
+            String actorEmail,
+            ModelVersion version,
+            String observedSha256,
+            String source,
+            String customReason
+    ) {
+        Instant now = Instant.now();
+        boolean matched = version.getSha256Fingerprint().equalsIgnoreCase(observedSha256);
+
         if (matched) {
+            // Matching fingerprint must NOT auto-approve a PENDING/FLAGGED model or clear existing security alerts.
+            ModelVerificationRecord record = verificationRecordRepository.save(ModelVerificationRecord.builder()
+                    .orgId(orgId)
+                    .modelVersionId(version.getId())
+                    .modelName(version.getModelName())
+                    .modelVersion(version.getVersionTag())
+                    .registeredFingerprint(version.getSha256Fingerprint())
+                    .observedFingerprint(observedSha256)
+                    .verificationTimestamp(now)
+                    .userId(actorUserId)
+                    .verifiedBy(actorEmail != null && !actorEmail.isBlank() ? actorEmail : "system")
+                    .verificationResult("MATCH")
+                    .approvalStatus(version.getApprovalStatus().name())
+                    .incidentId(null)
+                    .source(source)
+                    .build());
+
             return new ModelIntegrityResponse(
+                    record.getId(),
                     version.getId(),
                     version.getModelName(),
                     version.getVersionTag(),
@@ -197,30 +262,55 @@ public class ModelIntegrityService {
                     "VERIFIED",
                     version.getApprovalStatus().name(),
                     version.getSha256Fingerprint(),
-                    actualSha256,
+                    observedSha256,
                     "Deployed artifact matches registered SHA-256 fingerprint.",
-                    null
+                    null,
+                    record.getVerificationTimestamp()
             );
         }
 
         version.setApprovalStatus(ApprovalStatus.FLAGGED);
         modelVersionRepository.save(version);
 
+        String incidentTitle = "WATCH_SERVICE".equals(source)
+                ? "WatchService detected model file integrity mismatch on " + version.getModelName() + " (" + version.getVersionTag() + ")"
+                : "Deployed model artifact mismatch on " + version.getModelName() + " (" + version.getVersionTag() + ")";
+        String description = (customReason != null && !customReason.isBlank())
+                ? customReason
+                : "Expected SHA-256 " + version.getSha256Fingerprint() + ", observed " + observedSha256;
+
         SecurityIncident incident = securityIncidentRepository.save(SecurityIncident.builder()
                 .orgId(orgId)
-                .createdByUserId(userId)
+                .createdByUserId(actorUserId)
                 .incidentType("TAMPER")
                 .severity("CRITICAL")
                 .targetEntityType("MODEL_VERSION")
                 .targetEntityId(version.getId())
-                .actor(version.getContributor())
-                .title("Deployed model artifact mismatch on " + version.getModelName() + " (" + version.getVersionTag() + ")")
-                .description("Expected SHA-256 " + version.getSha256Fingerprint() + ", observed " + actualSha256)
+                .actor(actorEmail != null && !actorEmail.isBlank() ? actorEmail : version.getContributor())
+                .title(incidentTitle)
+                .description(description)
                 .resolved(false)
-                .timestamp(Instant.now())
+                .timestamp(now)
+                .build());
+
+        ModelVerificationRecord record = verificationRecordRepository.save(ModelVerificationRecord.builder()
+                .orgId(orgId)
+                .modelVersionId(version.getId())
+                .modelName(version.getModelName())
+                .modelVersion(version.getVersionTag())
+                .registeredFingerprint(version.getSha256Fingerprint())
+                .observedFingerprint(observedSha256)
+                .verificationTimestamp(now)
+                .userId(actorUserId)
+                .verifiedBy(actorEmail != null && !actorEmail.isBlank() ? actorEmail : "system")
+                .verificationResult("MISMATCH")
+                .approvalStatus(ApprovalStatus.FLAGGED.name())
+                .incidentId(incident.getId())
+                .source(source)
                 .build());
 
         return new ModelIntegrityResponse(
+                record.getId(),
                 version.getId(),
                 version.getModelName(),
                 version.getVersionTag(),
@@ -229,10 +319,32 @@ public class ModelIntegrityService {
                 "TAMPER",
                 ApprovalStatus.FLAGGED.name(),
                 version.getSha256Fingerprint(),
-                actualSha256,
+                observedSha256,
                 "SHA-256 fingerprint mismatch detected — model flagged and TAMPER incident recorded.",
-                incident.getId()
+                incident.getId(),
+                record.getVerificationTimestamp()
         );
+    }
+
+    @Transactional(readOnly = true)
+    public List<ModelVerificationRecordResponse> listModelHistory(Long versionId) {
+        Long orgId = TenantContext.requireOrgId();
+        findVersionOrThrow(versionId, orgId);
+        return verificationRecordRepository
+                .findByOrgIdAndModelVersionIdOrderByVerificationTimestampDesc(orgId, versionId)
+                .stream()
+                .map(this::toHistoryResponse)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<ModelVerificationRecordResponse> listAllOrgHistory() {
+        Long orgId = TenantContext.requireOrgId();
+        return verificationRecordRepository
+                .findByOrgIdOrderByVerificationTimestampDesc(orgId)
+                .stream()
+                .map(this::toHistoryResponse)
+                .toList();
     }
 
     @Transactional
@@ -251,7 +363,7 @@ public class ModelIntegrityService {
     }
 
     private boolean verifyOptionalSignature(
-            byte[] fileBytes,
+            MultipartFile file,
             String sha256Fingerprint,
             String digitalSignature,
             String publicKeyPem
@@ -260,9 +372,15 @@ public class ModelIntegrityService {
                 || publicKeyPem == null || publicKeyPem.isBlank()) {
             return false;
         }
-        if (fileBytes != null
-                && CryptoUtils.verifyRsaSignature(fileBytes, digitalSignature, publicKeyPem)) {
-            return true;
+        if (file != null && !file.isEmpty()) {
+            try (InputStream in = file.getInputStream()) {
+                byte[] bytes = in.readAllBytes();
+                if (CryptoUtils.verifyRsaSignature(bytes, digitalSignature, publicKeyPem)) {
+                    return true;
+                }
+            } catch (IOException ignored) {
+                return false;
+            }
         }
         return CryptoUtils.verifyRsaSignature(
                 sha256Fingerprint.getBytes(StandardCharsets.UTF_8),
@@ -352,11 +470,29 @@ public class ModelIntegrityService {
         );
     }
 
-    private byte[] readBytes(MultipartFile file) {
-        try {
-            return file.getBytes();
+    private ModelVerificationRecordResponse toHistoryResponse(ModelVerificationRecord record) {
+        return new ModelVerificationRecordResponse(
+                record.getId(),
+                record.getModelVersionId(),
+                record.getModelName(),
+                record.getModelVersion(),
+                record.getRegisteredFingerprint(),
+                record.getObservedFingerprint(),
+                record.getVerificationTimestamp(),
+                record.getUserId(),
+                record.getVerifiedBy(),
+                record.getVerificationResult(),
+                record.getApprovalStatus(),
+                record.getIncidentId(),
+                record.getSource()
+        );
+    }
+
+    private String hashStream(MultipartFile file) {
+        try (InputStream in = file.getInputStream()) {
+            return CryptoUtils.sha256(in);
         } catch (IOException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Failed to read uploaded model artifact");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Failed to stream uploaded model artifact");
         }
     }
 

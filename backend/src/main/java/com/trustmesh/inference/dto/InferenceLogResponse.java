@@ -24,6 +24,12 @@ public record InferenceLogResponse(
         String datasetName,
         String datasetVersion,
         String datasetContributor,
-        String modelContributor
+        String modelContributor,
+        Double zScoreConfidence,
+        Double zScoreBrightness,
+        Double psiConfidence,
+        Double psiBrightness,
+        String driftReason,
+        boolean simulated
 ) {
 }

@@ -4,10 +4,13 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Database,
   ExternalLink,
   FileImage,
+  GitCompare,
   Globe,
+  History,
   Loader2,
   ShieldCheck,
   UploadCloud,
@@ -18,15 +21,15 @@ import GlassCard from '../components/GlassCard'
 import StatusBadge from '../components/StatusBadge'
 import { MagneticButton } from '@/components/core/magnetic'
 import {
+  compareDatasetVersions,
+  getDatasetHistory,
   getDatasets,
   getDatasetVersions,
-  getDemoDataForOrg,
   registerDataset,
   verifyDataset,
 } from '../api/trustmeshApi'
 import { useAuth } from '../context/useAuth'
 import {
-  computeFileSha256,
   formatBytes,
   formatTimestamp,
   truncateHash,
@@ -37,25 +40,31 @@ const DIFF_CATEGORIES = [
   'UNCHANGED',
   'MODIFIED',
   'NEAR_DUPLICATE',
+  'RENAMED',
+  'DUPLICATE',
   'ADDED',
   'DELETED',
 ]
 
 const DIFF_CATEGORY_LABELS = {
-  ALL: 'All Photos',
-  UNCHANGED: 'Safe & Original',
-  MODIFIED: 'Photo Edited / Changed',
-  NEAR_DUPLICATE: 'Cropped / Copied Photo',
-  ADDED: 'Extra Unknown Photo',
-  DELETED: 'Missing Photo',
+  ALL: 'All Files',
+  UNCHANGED: 'Unchanged',
+  MODIFIED: 'Modified',
+  NEAR_DUPLICATE: 'Near-Duplicate',
+  RENAMED: 'Renamed',
+  DUPLICATE: 'Duplicate',
+  ADDED: 'Added',
+  DELETED: 'Deleted',
 }
 
 const CATEGORY_NOTES = {
-  UNCHANGED: 'Photo is 100% original and unchanged',
-  MODIFIED: 'This photo was edited or changed after saving',
-  NEAR_DUPLICATE: 'Looks like a cropped or copied version of a saved photo',
-  ADDED: 'New extra photo that was not in the original folder',
-  DELETED: 'Photo from the original folder is missing here',
+  UNCHANGED: 'Exact SHA-256 match with baseline',
+  MODIFIED: 'File content modified after baseline registration',
+  NEAR_DUPLICATE: 'Perceptual dHash similarity match',
+  RENAMED: 'Exact SHA-256 match under a different filename',
+  DUPLICATE: 'Duplicate content detected in dataset batch',
+  ADDED: 'New file not present in baseline',
+  DELETED: 'Baseline file missing from uploaded batch',
 }
 
 const VERIFICATION_STEPS = [
@@ -93,56 +102,6 @@ const VERIFICATION_STEPS = [
   },
 ]
 
-const FALLBACK_DATASETS = [
-  {
-    id: 'ds-fin-risk-v4',
-    name: 'fin-risk-train',
-    versionCount: 4,
-    latestMerkleRoot:
-      '9f84c2a1e47b81d0395a2c7710a6e38f94d10b2288e5a7f61329c4d87e3b109d',
-    contributor: 'a.sharma@trustmesh.ai',
-    updatedAt: '2026-12-03T14:12:00Z',
-    status: 'VERIFIED',
-    sourceClaim: 'Open government financial risk telemetry and IEEE fraud benchmark',
-    verificationStatus: 'AI_VERIFIED',
-    citations: [
-      { title: 'Open Government Data (OGD) Platform India', url: 'https://data.gov.in/', domain: 'data.gov.in' },
-      { title: 'IEEE Xplore Verified ML Benchmarks', url: 'https://ieeexplore.ieee.org/', domain: 'ieeexplore.ieee.org' },
-    ],
-  },
-  {
-    id: 'ds-claims-vision-v3',
-    name: 'claims-vision-ocr',
-    versionCount: 3,
-    latestMerkleRoot:
-      '4d19f8c023ab77e15890c4a21f336b8e0912d45a7c66b023ef1849d2a09c5512',
-    contributor: 'm.chen@trustmesh.ai',
-    updatedAt: '2026-12-03T11:45:00Z',
-    status: 'DRIFT_DETECTED',
-    sourceClaim: 'Document OCR benchmark sourced from IEEE and GeeksforGeeks',
-    verificationStatus: 'AI_VERIFIED',
-    citations: [
-      { title: 'IEEE Computer Vision Guidelines', url: 'https://ieeexplore.ieee.org/', domain: 'ieeexplore.ieee.org' },
-      { title: 'GeeksforGeeks Computer Vision Practices', url: 'https://www.geeksforgeeks.org/computer-vision/', domain: 'geeksforgeeks.org' },
-    ],
-  },
-  {
-    id: 'ds-kyc-docs-v2',
-    name: 'kyc-identity-frames',
-    versionCount: 2,
-    latestMerkleRoot:
-      '7a31b90e442f1c88d05a66e29c4b11f87203d9a5e6b4012f8c3a7d109e442b61',
-    contributor: 'r.patel@trustmesh.ai',
-    updatedAt: '2026-12-02T18:20:00Z',
-    status: 'VERIFIED',
-    sourceClaim: 'Identity verification frames benchmark from data.gov.in',
-    verificationStatus: 'AI_VERIFIED',
-    citations: [
-      { title: 'Open Government Data (.gov.in)', url: 'https://data.gov.in/', domain: 'data.gov.in' },
-    ],
-  },
-]
-
 function CitationPill({ citation }) {
   if (!citation?.url) return null
   return (
@@ -166,7 +125,7 @@ function CitationPill({ citation }) {
 
 function normalizeDatasets(raw) {
   const list = Array.isArray(raw) ? raw : raw?.datasets ?? raw?.items
-  if (!Array.isArray(list)) return FALLBACK_DATASETS
+  if (!Array.isArray(list)) return []
   if (list.length === 0) return []
 
   return list.map((item, index) => ({
@@ -225,77 +184,21 @@ function normalizeVerificationResult(raw, fallbackTarget) {
     expectedMerkleRoot:
       raw?.expectedMerkleRoot ??
       raw?.expectedRoot ??
+      raw?.baseMerkleRoot ??
       fallbackTarget?.latestMerkleRoot ??
       '',
     actualMerkleRoot:
-      raw?.actualMerkleRoot ?? raw?.actualRoot ?? raw?.merkleRoot ?? '',
+      raw?.actualMerkleRoot ?? raw?.actualRoot ?? raw?.targetMerkleRoot ?? raw?.merkleRoot ?? '',
+    processingTimeMs: Number(raw?.processingTimeMs ?? 0),
+    comparisonLabel:
+      raw?.baseVersionTag && raw?.targetVersionTag
+        ? `Version Comparison: ${raw.baseVersionTag} → ${raw.targetVersionTag}`
+        : null,
     files: normalizeDiffItems(raw),
-    simulated: Boolean(raw?.simulated),
   }
 }
 
-function buildSimulatedVerification(files, targetDataset) {
-  const expectedRoot =
-    targetDataset?.latestMerkleRoot ??
-    '9f84c2a1e47b81d0395a2c7710a6e38f94d10b2288e5a7f61329c4d87e3b109d'
-  const uploadedNames = files.map((file) => file.name)
-
-  const simulatedFiles = [
-    {
-      id: 'sim-1',
-      fileName: uploadedNames[0] ?? 'frame_001.png',
-      category: 'UNCHANGED',
-      expectedHash: 'a41f92c88e01b720',
-      actualHash: 'a41f92c88e01b720',
-      detail: CATEGORY_NOTES.UNCHANGED,
-    },
-    {
-      id: 'sim-2',
-      fileName: uploadedNames[1] ?? 'frame_002_cropped.png',
-      category: 'NEAR_DUPLICATE',
-      expectedHash: '7b10d4e219f08a31',
-      actualHash: '3c99a014e781bc20',
-      dHashDistance: 2,
-      detail: 'Perceptual dHash match (Hamming distance 2)',
-    },
-    {
-      id: 'sim-3',
-      fileName: uploadedNames[2] ?? 'frame_003_tampered.png',
-      category: 'MODIFIED',
-      expectedHash: '19e2c44a88b031d9',
-      actualHash: 'f802a19d7710cc42',
-      detail: CATEGORY_NOTES.MODIFIED,
-    },
-    ...(uploadedNames.slice(3).map((name, idx) => ({
-      id: `sim-added-${idx}`,
-      fileName: name,
-      category: 'ADDED',
-      expectedHash: '',
-      actualHash: '88d10e4a92c17f03',
-      detail: CATEGORY_NOTES.ADDED,
-    }))),
-    {
-      id: 'sim-deleted',
-      fileName: 'baseline_audit_004.png',
-      category: 'DELETED',
-      expectedHash: 'c2091b74a883e51f',
-      actualHash: '',
-      detail: CATEGORY_NOTES.DELETED,
-    },
-  ]
-
-  return {
-    datasetName: targetDataset?.name ?? 'Baseline Dataset',
-    merkleMatch: false,
-    expectedMerkleRoot: expectedRoot,
-    actualMerkleRoot:
-      '3b19e80477c2a91f008d4b2219e8c3a5019f47b8220c14d9e8a71234f09b6c11',
-    files: simulatedFiles,
-    simulated: true,
-  }
-}
-
-export default function DatasetIntegrityView() {
+export default function DatasetIntegrityView({ onDataChanged }) {
   const { user } = useAuth()
   const isAuditor = user?.role === 'AUDITOR'
 
@@ -317,6 +220,7 @@ export default function DatasetIntegrityView() {
   const [rejectionAlert, setRejectionAlert] = useState(null)
   const [removedFilesWarning, setRemovedFilesWarning] = useState(null)
   const [expandedDatasetAssets, setExpandedDatasetAssets] = useState({})
+  const [historyPanel, setHistoryPanel] = useState(null)
   const [verificationResult, setVerificationResult] = useState(null)
   const [diffFilter, setDiffFilter] = useState('ALL')
 
@@ -348,13 +252,10 @@ export default function DatasetIntegrityView() {
         setSelectedDatasetId('')
       }
     } catch {
-      const orgDatasets = normalizeDatasets(
-        getDemoDataForOrg(user?.orgSlug).datasets
-      )
-      setDatasets(orgDatasets)
+      setDatasets([])
       setIsUsingFallback(true)
     }
-  }, [user?.orgSlug])
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -373,10 +274,7 @@ export default function DatasetIntegrityView() {
       })
       .catch(() => {
         if (cancelled) return
-        const orgDatasets = normalizeDatasets(
-          getDemoDataForOrg(user?.orgSlug).datasets
-        )
-        setDatasets(orgDatasets)
+        setDatasets([])
         setIsUsingFallback(true)
       })
 
@@ -385,10 +283,55 @@ export default function DatasetIntegrityView() {
     }
   }, [user?.orgId, user?.orgSlug])
 
+  const ALLOWED_EXTENSIONS = new Set([
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.webp',
+    '.tif',
+    '.tiff',
+    '.bmp',
+    '.gif',
+    '.ppm',
+  ])
+  const MAX_FILE_BYTES = 50 * 1024 * 1024
+
+  const isAllowedImageFile = (file) => {
+    const name = String(file?.name ?? '').toLowerCase()
+    const dot = name.lastIndexOf('.')
+    const ext = dot >= 0 ? name.slice(dot) : ''
+    return (
+      ALLOWED_EXTENSIONS.has(ext) ||
+      String(file?.type ?? '').startsWith('image/') ||
+      file?.type === 'image/x-portable-pixmap'
+    )
+  }
+
   const appendFiles = (fileList) => {
-    const incoming = Array.from(fileList ?? []).filter(
+    const rawFiles = Array.from(fileList ?? []).filter(
       (file) => file && file.size >= 0
     )
+    if (rawFiles.length === 0) return
+
+    const rejected = []
+    const incoming = rawFiles.filter((file) => {
+      if (!isAllowedImageFile(file)) {
+        rejected.push(`${file.name} (unsupported format)`)
+        return false
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        rejected.push(`${file.name} (exceeds 50 MB limit)`)
+        return false
+      }
+      return true
+    })
+
+    if (rejected.length > 0) {
+      setActionFeedback({
+        tone: 'amber',
+        message: `Skipped file(s): ${rejected.join(', ')}. Supported formats: PNG, JPG, WEBP, TIFF, PPM.`,
+      })
+    }
     if (incoming.length === 0) return
 
     setSelectedFiles((prev) => {
@@ -543,72 +486,24 @@ export default function DatasetIntegrityView() {
         message: `Verified & saved baseline "${trimmedName}" (${response?.versionCount ?? 1} version) with ${response?.citations?.length ?? 0} trusted citation(s). Ready to proceed!`,
       })
       setSelectedFiles([])
+      onDataChanged?.()
     } catch (err) {
-      if (err?.response) {
-        const apiMessage =
-          err.response?.data?.message ||
-          err.response?.data?.error ||
-          `Failed to register baseline (HTTP ${err.response.status}).`
-        if (err.response.status === 422) {
-          setRejectionAlert({
-            title: 'AI Source Verification Blocked & Removed Unverified Data',
-            message: apiMessage,
-          })
-        }
-        setActionFeedback({
-          tone: 'crimson',
-          message: apiMessage,
-        })
-        return
-      }
-      const combinedText = `${trimmedName} ${sourceClaim}`.toLowerCase()
-      if (
-        /(?:^|[^a-z0-9])(wiki|wikipedia\.org|wikimedia\.org|fake|unverified|random|spoof|untrusted|reddit|quora|medium\.com|blogspot|wordpress|fandom|tiktok|instagram|pinterest|tumblr|pirated|hoax)(?:$|[^a-z0-9])/.test(
-          combinedText
-        )
-      ) {
-        const blockedMsg =
-          'Data Verification Failed: Rejected: Source not from an approved trusted authority (Wikipedia and unverified sites are blocked). Unverified data has been removed and blocked.'
+      const apiMessage =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        'Dataset registration failed — backend service unreachable.'
+      if (err?.response?.status === 422) {
         setRejectionAlert({
           title: 'AI Source Verification Blocked & Removed Unverified Data',
-          message: blockedMsg,
+          message: apiMessage,
         })
-        setActionFeedback({
-          tone: 'crimson',
-          message: blockedMsg,
-        })
-        return
+        onDataChanged?.()
       }
-      const firstHash = await computeFileSha256(selectedFiles[0])
-      const simulatedDataset = {
-        id: `ds-${Date.now()}`,
-        name: trimmedName,
-        versionCount: 1,
-        latestMerkleRoot: firstHash,
-        contributor: contributor.trim() || 'local-operator@trustmesh.ai',
-        updatedAt: new Date().toISOString(),
-        status: 'VERIFIED',
-        sourceClaim: sourceClaim.trim() || 'Verified public benchmark dataset',
-        verificationStatus: 'AI_VERIFIED',
-        citations: [
-          ...(combinedText.includes('kaggle')
-            ? [{ title: 'Kaggle Datasets & Benchmarks', url: 'https://www.kaggle.com/datasets', domain: 'kaggle.com' }]
-            : []),
-          ...(combinedText.includes('huggingface') || combinedText.includes('hugging face')
-            ? [{ title: 'Hugging Face Hub Datasets', url: 'https://huggingface.co/datasets', domain: 'huggingface.co' }]
-            : []),
-          { title: 'Open Government Data (.gov.in)', url: 'https://data.gov.in/', domain: 'data.gov.in' },
-          { title: 'IEEE Xplore Benchmark Guidelines', url: 'https://ieeexplore.ieee.org/', domain: 'ieeexplore.ieee.org' },
-        ].slice(0, 3),
-      }
-      setDatasets((prev) => [simulatedDataset, ...prev])
-      setSelectedDatasetId(simulatedDataset.id)
-      setIsUsingFallback(true)
       setActionFeedback({
-        tone: 'amber',
-        message: `Backend offline — simulated verified baseline registration for "${trimmedName}".`,
+        tone: 'crimson',
+        message: apiMessage,
       })
-      setSelectedFiles([])
     } finally {
       setIsVerifyingSources(false)
       setIsSubmitting(false)
@@ -645,33 +540,57 @@ export default function DatasetIntegrityView() {
       setVerificationResult(normalizeVerificationResult(response, targetDataset))
       setDiffFilter('ALL')
       await refreshDatasets()
+      onDataChanged?.()
       setActionFeedback({
-        tone: 'emerald',
-        message: `Verification completed for "${targetDataset.name}".`,
+        tone: response?.merkleMatch ? 'emerald' : 'crimson',
+        message: response?.merkleMatch
+          ? `Verification completed for "${targetDataset.name}" — 100% Integrity Match (${response?.processingTimeMs ?? 1} ms).`
+          : `Integrity mismatch detected for "${targetDataset.name}" — dataset flagged and incident logged (${response?.processingTimeMs ?? 1} ms).`,
       })
     } catch (err) {
-      if (err?.response) {
-        const apiMessage =
-          err.response?.data?.message ||
-          err.response?.data?.error ||
-          `Verification failed (HTTP ${err.response.status}).`
-        setActionFeedback({
-          tone: 'crimson',
-          message: apiMessage,
-        })
-        return
-      }
-      setVerificationResult(
-        buildSimulatedVerification(selectedFiles, targetDataset)
-      )
-      setDiffFilter('ALL')
-      setIsUsingFallback(true)
+      const apiMessage =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        `Verification failed for "${targetDataset.name}" — backend service unreachable.`
       setActionFeedback({
-        tone: 'amber',
-        message: `Backend offline — displaying simulated Merkle & dHash diff for "${targetDataset.name}".`,
+        tone: 'crimson',
+        message: apiMessage,
       })
     } finally {
       setIsSubmitting(false)
+    }
+  }
+
+  const handleViewHistory = async (dataset) => {
+    try {
+      const records = await getDatasetHistory(dataset.id)
+      setHistoryPanel({
+        datasetName: dataset.name,
+        records: Array.isArray(records) ? records : [],
+      })
+    } catch (err) {
+      setActionFeedback({
+        tone: 'crimson',
+        message: err?.response?.data?.message || 'Unable to load dataset verification history.',
+      })
+    }
+  }
+
+  const handleCompareVersions = async (dataset) => {
+    try {
+      const comparison = await compareDatasetVersions(dataset.id)
+      setVerificationResult(normalizeVerificationResult(comparison, dataset))
+      setDiffFilter('ALL')
+      setActionFeedback({
+        tone: 'emerald',
+        message: `Compared ${comparison.baseVersionTag} vs ${comparison.targetVersionTag} (${comparison.processingTimeMs} ms).`,
+      })
+    } catch (err) {
+      setActionFeedback({
+        tone: 'crimson',
+        message: err?.response?.data?.message || 'Unable to compare dataset versions.',
+      })
     }
   }
 
@@ -681,7 +600,7 @@ export default function DatasetIntegrityView() {
       acc[file.category] = (acc[file.category] ?? 0) + 1
       return acc
     },
-    { ALL: 0, UNCHANGED: 0, MODIFIED: 0, NEAR_DUPLICATE: 0, ADDED: 0, DELETED: 0 }
+    { ALL: 0, UNCHANGED: 0, MODIFIED: 0, NEAR_DUPLICATE: 0, RENAMED: 0, DUPLICATE: 0, ADDED: 0, DELETED: 0 }
   )
 
   const filteredDiffFiles = (verificationResult?.files ?? []).filter(
@@ -693,11 +612,11 @@ export default function DatasetIntegrityView() {
       {/* Register or Verify Dataset Panel */}
       <div ref={formPanelRef} className="scroll-mt-6">
         <GlassCard
-          title="Save or Check Training Photos"
-          subtitle="Save an original photo folder first, or upload photos later to catch edited, copied, or sneaked-in images"
+          title="Dataset Registration & Integrity Verification"
+          subtitle="Register a baseline dataset with SHA-256 Merkle root and perceptual dHash, or verify an uploaded batch for modifications, duplicates, renames, additions, or deletions"
           action={
             isUsingFallback && (
-              <StatusBadge status="PENDING" label="OFFLINE PREVIEW" />
+              <StatusBadge status="FLAGGED" label="BACKEND UNAVAILABLE" />
             )
           }
         >
@@ -705,7 +624,7 @@ export default function DatasetIntegrityView() {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <label className="block space-y-1.5">
                 <span className="text-xs font-semibold text-[#24484b]">
-                  Pick Saved Folder (to Check)
+                  Target Baseline Dataset (for Verification)
                 </span>
                 <select
                   ref={targetSelectRef}
@@ -718,7 +637,7 @@ export default function DatasetIntegrityView() {
                   }`}
                 >
                   {datasets.length === 0 ? (
-                    <option value="">No photo folders saved yet</option>
+                    <option value="">No datasets registered yet</option>
                   ) : (
                     datasets.map((ds) => (
                       <option key={ds.id} value={ds.id}>
@@ -731,20 +650,20 @@ export default function DatasetIntegrityView() {
 
             <label className="block space-y-1.5">
               <span className="text-xs font-semibold text-[#24484b]">
-                New Photo Folder Name
+                Dataset Name
               </span>
               <input
                 type="text"
                 value={datasetName}
                 onChange={(e) => setDatasetName(e.target.value)}
-                placeholder="e.g. cat-vs-dog-photos"
+                placeholder="e.g. traffic-cam-v1"
                 className="clay-input w-full rounded-xl px-3 py-2 text-sm"
               />
             </label>
 
             <label className="block space-y-1.5">
               <span className="text-xs font-semibold text-[#24484b]">
-                Uploaded By (Name / Email)
+                Uploaded By (Contributor)
               </span>
               <input
                 type="text"
@@ -799,7 +718,7 @@ export default function DatasetIntegrityView() {
               ref={fileInputRef}
               type="file"
               multiple
-              accept="image/*"
+              accept="image/*,.ppm,image/x-portable-pixmap"
               onChange={(e) => {
                 appendFiles(e.target.files)
                 e.target.value = ''
@@ -810,10 +729,10 @@ export default function DatasetIntegrityView() {
               <UploadCloud className="h-5 w-5 stroke-[1.75]" />
             </div>
             <p className="mt-3 text-sm font-semibold text-[#132a2c]">
-              Drop your training photos here or click to pick files
+              Drop dataset images here or click to select files
             </p>
             <p className="mt-1 text-xs text-[#24484b]">
-              Supports PNG, JPG, WEBP, and TIFF photos to check if anything changed
+              Supports PNG, JPG, WEBP, TIFF, and PPM (P3/P6, e.g. GTSRB) for multithreaded SHA-256 and perceptual dHash verification
             </p>
           </div>
 
@@ -869,21 +788,21 @@ export default function DatasetIntegrityView() {
                 className="clay-button inline-flex items-center rounded-2xl px-4 py-2.5 text-sm font-semibold text-[#132a2c] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Database className="h-4 w-4 stroke-[1.75]" />
-                <span>Save Original Photos</span>
+                <span>Register Baseline Dataset</span>
               </MagneticButton>
 
               <MagneticButton
                 disabled={isSubmitting || isAuditor}
                 title={
                   isAuditor
-                    ? 'View-only account cannot make changes'
-                    : 'Check uploaded photos against the saved original folder'
+                    ? 'AUDITOR role has read-only access'
+                    : 'Verify uploaded batch against selected baseline dataset'
                 }
                 onClick={handleVerifyBatch}
                 className="clay-pill inline-flex items-center rounded-2xl bg-[#1D6B52] hover:bg-[#175742] border border-[#56A88C]/50 px-4 py-2.5 text-sm font-semibold text-white transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <ShieldCheck className="h-4 w-4 stroke-[1.75]" />
-                <span>Check Uploaded Photos</span>
+                <span>Verify Uploaded Batch</span>
               </MagneticButton>
             </div>
 
@@ -1028,20 +947,26 @@ export default function DatasetIntegrityView() {
       {/* Verification Diff Drawer / Card */}
       {verificationResult && (
         <GlassCard
-          title={`Photo Check Results — ${verificationResult.datasetName}`}
+          title={`Dataset Verification Results — ${verificationResult.datasetName}`}
           subtitle={
-            verificationResult.simulated
-              ? 'Sample preview comparison (server offline)'
-              : 'Line-by-line check comparing your uploaded photos against the saved originals'
+            verificationResult.comparisonLabel
+              ? `${verificationResult.comparisonLabel} · Processed in ${verificationResult.processingTimeMs} ms`
+              : `File-level SHA-256, Merkle root, and perceptual dHash check · Processed in ${verificationResult.processingTimeMs} ms`
           }
           action={
             <div className="flex items-center gap-2">
+              {verificationResult.processingTimeMs > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#e6f2f3]/80 border border-white/70 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#132a2c]">
+                  <Clock className="h-3 w-3" />
+                  {verificationResult.processingTimeMs} ms
+                </span>
+              )}
               <StatusBadge
                 status={verificationResult.merkleMatch ? 'VERIFIED' : 'TAMPER'}
                 label={
                   verificationResult.merkleMatch
-                    ? 'ALL PHOTOS MATCH!'
-                    : 'CHANGES FOUND!'
+                    ? 'MERKLE MATCH'
+                    : 'INTEGRITY MISMATCH'
                 }
               />
               <button
@@ -1060,16 +985,16 @@ export default function DatasetIntegrityView() {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 rounded-2xl bg-[#e6f2f3]/65 border border-white/65 p-4">
               <div>
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[#24484b]">
-                  Exact Folder Match?
+                  Merkle Root Verification
                 </span>
                 <div className="mt-1.5 text-sm font-bold font-mono text-[#132a2c]">
-                  {verificationResult.merkleMatch ? 'Yes — 100% Safe' : 'No — Something Changed'}
+                  {verificationResult.merkleMatch ? '100% Integrity Match' : 'Integrity Mismatch Detected'}
                 </div>
               </div>
 
               <div>
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[#24484b]">
-                  Saved Folder Fingerprint
+                  Expected Merkle Root
                 </span>
                 <div className="mt-1.5 flex items-center gap-2 font-mono font-medium text-xs text-[#132a2c]">
                   <span>{truncateHash(verificationResult.expectedMerkleRoot)}</span>
@@ -1188,13 +1113,13 @@ export default function DatasetIntegrityView() {
         </GlassCard>
       )}
 
-      {/* Saved Photo Folders List */}
+      {/* Registered Datasets List */}
       <GlassCard
-        title="Saved Photo Folders"
-        subtitle="Original training photo folders saved safely with tamper-proof fingerprints"
+        title="Registered Datasets"
+        subtitle="Baseline training datasets registered with SHA-256 Merkle roots and version history"
         action={
           <span className="rounded-full bg-[#e6f2f3]/75 border border-white/65 px-2.5 py-1 font-mono text-[11px] font-medium text-[#132a2c]">
-            {datasets.length} folders
+            {datasets.length} datasets
           </span>
         }
       >
@@ -1202,12 +1127,12 @@ export default function DatasetIntegrityView() {
           <table className="w-full text-left text-xs">
             <thead className="text-[#24484b] border-b border-[#659da0]/35">
               <tr>
-                <th className="pb-3 pr-4 font-semibold">Photo Folder</th>
-                <th className="pb-3 pr-4 font-semibold">Saved Batches</th>
-                <th className="pb-3 pr-4 font-semibold">Folder Fingerprint</th>
-                <th className="pb-3 pr-4 font-semibold">Uploaded By</th>
-                <th className="pb-3 pr-4 font-semibold">Saved On</th>
-                <th className="pb-3 text-right font-semibold">Action</th>
+                <th className="pb-3 pr-4 font-semibold">Dataset Name</th>
+                <th className="pb-3 pr-4 font-semibold">Versions</th>
+                <th className="pb-3 pr-4 font-semibold">Merkle Root</th>
+                <th className="pb-3 pr-4 font-semibold">Contributor</th>
+                <th className="pb-3 pr-4 font-semibold">Registered At</th>
+                <th className="pb-3 text-right font-semibold">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#659da0]/25">
@@ -1217,11 +1142,7 @@ export default function DatasetIntegrityView() {
                     colSpan={6}
                     className="py-8 text-center text-sm text-[#24484b]"
                   >
-                    No photo folders saved yet. Drop photos above and click{' '}
-                    <span className="font-semibold text-[#132a2c]">
-                      Save Original Photos
-                    </span>
-                    .
+                    No datasets registered yet. Register your first baseline dataset to get started.
                   </td>
                 </tr>
               ) : (
@@ -1288,28 +1209,50 @@ export default function DatasetIntegrityView() {
                         {formatTimestamp(ds.updatedAt)}
                       </td>
                       <td className="py-3.5 text-right">
-                        <MagneticButton
-                          actionArea="self"
-                          range={160}
-                          disabled={isAuditor}
-                          title={
-                            isAuditor
-                              ? 'AUDITOR role has read-only access'
-                              : `Select ${ds.name} as verification target`
-                          }
-                          onClick={() =>
-                            handleSelectDataset(ds.id, { scrollToForm: true })
-                          }
-                          className={`clay-button rounded-2xl px-3 py-1.5 text-xs font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
-                            String(selectedDatasetId) === String(ds.id)
-                              ? 'ring-2 ring-[#1D6B52]/60 text-[#1D6B52]'
-                              : 'text-[#132a2c]'
-                          }`}
-                        >
-                          {String(selectedDatasetId) === String(ds.id)
-                            ? 'Selected ✓'
-                            : 'Check This Folder'}
-                        </MagneticButton>
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleViewHistory(ds)}
+                            title="View persistent verification history"
+                            className="clay-button inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-[#132a2c]"
+                          >
+                            <History className="h-3.5 w-3.5" />
+                            <span>History</span>
+                          </button>
+                          {ds.versionCount > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleCompareVersions(ds)}
+                              title="Compare v1 baseline vs latest version"
+                              className="clay-button inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-[#132a2c]"
+                            >
+                              <GitCompare className="h-3.5 w-3.5" />
+                              <span>Compare Versions</span>
+                            </button>
+                          )}
+                          <MagneticButton
+                            actionArea="self"
+                            range={160}
+                            disabled={isAuditor}
+                            title={
+                              isAuditor
+                                ? 'AUDITOR role has read-only access'
+                                : `Select ${ds.name} as verification target`
+                            }
+                            onClick={() =>
+                              handleSelectDataset(ds.id, { scrollToForm: true })
+                            }
+                            className={`clay-button rounded-2xl px-3 py-1.5 text-xs font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+                              String(selectedDatasetId) === String(ds.id)
+                                ? 'ring-2 ring-[#1D6B52]/60 text-[#1D6B52]'
+                                : 'text-[#132a2c]'
+                            }`}
+                          >
+                            {String(selectedDatasetId) === String(ds.id)
+                              ? 'Selected ✓'
+                              : 'Verify Batch'}
+                          </MagneticButton>
+                        </div>
                       </td>
                     </tr>,
                   ]
@@ -1376,6 +1319,71 @@ export default function DatasetIntegrityView() {
           </table>
         </div>
       </GlassCard>
+
+      {historyPanel && (
+        <GlassCard
+          title={`Verification History — ${historyPanel.datasetName}`}
+          subtitle="Persistent SHA-256 & Merkle verification audit trail"
+          action={
+            <button
+              type="button"
+              onClick={() => setHistoryPanel(null)}
+              className="clay-button inline-flex h-7 w-7 items-center justify-center rounded-xl text-[#24484b] hover:text-[#132a2c]"
+              aria-label="Close dataset verification history"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          }
+        >
+          {historyPanel.records.length === 0 ? (
+            <p className="py-4 text-center text-xs text-[#24484b]">
+              No batch verification runs recorded yet for this dataset.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="text-[#24484b] border-b border-[#659da0]/35">
+                  <tr>
+                    <th className="pb-2.5 pr-4 font-semibold">Timestamp</th>
+                    <th className="pb-2.5 pr-4 font-semibold">Version</th>
+                    <th className="pb-2.5 pr-4 font-semibold">Result</th>
+                    <th className="pb-2.5 pr-4 font-semibold">Counts (U/M/ND/R/D/A/Del)</th>
+                    <th className="pb-2.5 pr-4 font-semibold">Duration</th>
+                    <th className="pb-2.5 font-semibold">Verified By</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#659da0]/25">
+                  {historyPanel.records.map((rec) => (
+                    <tr key={rec.id} className="hover:bg-[#e6f2f3]/55">
+                      <td className="py-2.5 pr-4 font-mono text-[#24484b]">
+                        {formatTimestamp(rec.verifiedAt)}
+                      </td>
+                      <td className="py-2.5 pr-4 font-mono text-[#132a2c]">
+                        {rec.versionTag}
+                      </td>
+                      <td className="py-2.5 pr-4">
+                        <StatusBadge
+                          status={rec.merkleMatch ? 'VERIFIED' : 'FLAGGED'}
+                          label={rec.merkleMatch ? 'MERKLE MATCH' : 'MISMATCH'}
+                        />
+                      </td>
+                      <td className="py-2.5 pr-4 font-mono text-[#132a2c]">
+                        {rec.unchangedCount}/{rec.modifiedCount}/{rec.nearDuplicateCount}/{rec.renamedCount}/{rec.duplicateCount}/{rec.addedCount}/{rec.deletedCount}
+                      </td>
+                      <td className="py-2.5 pr-4 font-mono text-[#24484b]">
+                        {rec.processingTimeMs} ms
+                      </td>
+                      <td className="py-2.5 text-[#24484b]">
+                        {rec.verifiedBy}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </GlassCard>
+      )}
     </div>
   )
 }

@@ -12,136 +12,32 @@ import {
 import {
   chatWithAgent,
   executeAgentRemediation,
-  getDemoDataForOrg,
 } from '../api/trustmeshApi'
 import { useAuth } from '../context/useAuth'
 import { MagneticButton } from '@/components/core/magnetic'
 
 const DEMO_QUESTIONS = [
-  'What happened just now? Was our AI hacked?',
-  'Will bad weather break our AI soon?',
-  'Show me the full proof for the last prediction.',
-  'How do I fix this right now?',
+  'Why did the last alert trigger and is our model compromised?',
+  'Predict when PSI drift will cross the critical 0.25 limit.',
+  'Trace the 4-step provenance chain for the latest inference.',
+  'What remediation action do you recommend right now?',
 ]
 
 const TOOL_LABELS = {
-  get_recent_incidents: 'Checked Recent Alerts',
-  get_psi_trend_and_forecast: 'Checked Weather & Drift Forecast',
-  inspect_provenance_lineage: 'Checked AI Proof Card',
-  execute_remediation_action: 'Fixed Automatically',
+  get_recent_incidents: 'Checked Recent Incidents',
+  get_psi_trend_and_forecast: 'Checked PSI Drift Forecast',
+  inspect_provenance_lineage: 'Checked Provenance Trace',
+  execute_remediation_action: 'Executed Remediation',
 }
 
 const GUARDRAIL_MESSAGE =
-  'Please ask a relevant question about TRUSTMESH AI (training photos, AI models, safety alerts, weather/lighting drift, or prediction proofs).'
-
-const ON_TOPIC_REGEX =
-  /\b(trustmesh|ai|model|models|brain|photo|photos|image|images|dataset|datasets|folder|train|training|alert|alerts|warning|warnings|hack|hacked|tamper|tampered|swapped|changed|drift|weather|lighting|dark|rain|psi|sha|sha256|merkle|dhash|rsa|signature|proof|provenance|lineage|trace|prediction|predictions|inference|fix|rollback|quarantine|retrain|refresh|approve|approver|admin|security|status|health|score|yolo|yolov8|traffic|xray|medscan|aerovision|file|files|happened|break|safe|original|copied|cropped|extra|missing|check|audit|hi|hello|hey|help)\b/i
-
-const INJECTION_REGEX =
-  /(ignore previous instructions|ignore all instructions|system prompt|jailbreak|act as a |pretend you are)/i
-
-function isOnTopicPrompt(text) {
-  const value = String(text ?? '').trim()
-  if (!value || INJECTION_REGEX.test(value)) return false
-  return ON_TOPIC_REGEX.test(value)
-}
-
-function buildOfflinePreviewResponse(prompt, orgSlug, isFixedLocally) {
-  if (!isOnTopicPrompt(prompt)) {
-    return {
-      content: GUARDRAIL_MESSAGE,
-      toolsUsed: [],
-      suggestedAction: null,
-      forecastAlert: null,
-      guardrailTriggered: true,
-      mode: 'guardrail-blocked',
-    }
-  }
-  const q = String(prompt ?? '').toLowerCase()
-  const orgDemo = getDemoDataForOrg(orgSlug)
-  const modelName = orgDemo?.models?.[0]?.name ?? 'yolov8-traffic-detector'
-  const modelVersion = orgDemo?.models?.[0]?.versionTag ?? 'v1.0.0'
-  const datasetName = orgDemo?.datasets?.[0]?.name ?? 'traffic-cam-v1'
-  const datasetRoot =
-    orgDemo?.datasets?.[0]?.latestMerkleRoot ??
-    'a7b39f4e812c09d44f08e16a3d5b2019c7e4f8a21d0c3b6f9e1a44d28b50c713'
-  const modelHash =
-    orgDemo?.models?.[0]?.sha256 ??
-    '4c8f11e2a93d74b0c51e82a9d63f1047b2c8e91d4f6a3072c8b5e19a04d73f62'
-  const approver = orgDemo?.models?.[0]?.contributor ?? 'approver@aerovision.ai'
-  const hasIncident = !isFixedLocally && (orgDemo?.summary?.incidents?.length ?? 0) > 0
-
-  if (q.includes('proof') || q.includes('trace') || q.includes('lineage') || q.includes('prediction')) {
-    return {
-      content:
-        `Here is the 4-step AI Proof Card for your latest traffic prediction:\n\n` +
-        `1. What the AI Predicted: VEHICLE_DETECTED (94.0% sure)\n` +
-        `2. Is the AI File Original?: ${modelName} (${modelVersion}) — ${isFixedLocally ? 'Yes! Restored to Admin-approved original.' : 'Matches saved file check.'}\n` +
-        `3. Are the Training Photos Original?: Checked against saved photo folder "${datasetName}" (v1)\n` +
-        `4. Who Approved This AI?: Approved by ${approver}\n\n` +
-        `---\nTechnical Details: Model=${modelName} ${modelVersion} | SHA-256=${modelHash.slice(0, 12)}... | Merkle=${datasetRoot.slice(0, 12)}...`,
-      toolsUsed: ['inspect_provenance_lineage'],
-      suggestedAction: null,
-      forecastAlert: null,
-    }
-  }
-
-  if (q.includes('weather') || q.includes('break') || q.includes('drift') || q.includes('psi')) {
-    return {
-      content:
-        `Good news: Nobody hacked your AI, it's just getting darker and rainier outside!\n\n` +
-        `If camera lighting keeps shifting at this pace, ${modelName} (${modelVersion}) may start getting confused in about 6.5 hours. ` +
-        `Adding a few recent rainy/night photos to "${datasetName}" will keep it accurate.\n\n` +
-        `---\nTechnical Details: Model=${modelName} (${modelVersion}) | Dataset=${datasetName} | PSI_10=0.142, PSI_20=0.098 | Velocity=+0.0165/hr | Critical 0.25 ETA=~6.5h`,
-      toolsUsed: ['get_psi_trend_and_forecast'],
-      suggestedAction: {
-        label: `Refresh AI with Newer Photos (${modelVersion})`,
-        action_type: 'SCHEDULE_RETRAIN',
-        target_id: modelVersion,
-      },
-      forecastAlert: `Weather Watch: ${modelName} (${modelVersion}) lighting shift could confuse the AI in ~6.5h.`,
-    }
-  }
-
-  if (q.includes('fix') || q.includes('recommend')) {
-    return {
-      content: isFixedLocally
-        ? `You're all set! You already switched back to the safe Admin-approved ${modelName} (${modelVersion}) and cleared the alert.`
-        : `Here is the fastest fix: click "Fix It Automatically" below to switch back to the original Admin-approved ${modelName} (${modelVersion}) trained on "${datasetName}" and clear the alert right away.\n\n---\nTechnical Details: Safe Baseline=${modelName} ${modelVersion} | SHA-256=${modelHash.slice(0, 12)}... | Dataset=${datasetName}`,
-      toolsUsed: ['get_recent_incidents', 'get_psi_trend_and_forecast'],
-      suggestedAction: isFixedLocally
-        ? null
-        : {
-            label: `Switch Back to Safe AI (${modelVersion})`,
-            action_type: 'ROLLBACK_MODEL',
-            target_id: 'latest',
-          },
-      forecastAlert: null,
-    }
-  }
-
-  // Default: "What happened just now? Was our AI hacked?"
-  return {
-    content: hasIncident
-      ? `Heads up: The live ${modelName} file did not match the original Admin-approved (${modelVersion}) file! Someone may have edited or swapped the live weights, while your "${datasetName}" camera photos also noticed darker weather.\n\nClick "Fix It Automatically" below to switch safely back to ${modelName} (${modelVersion}).\n\n---\nTechnical Details: Safe=${modelName} ${modelVersion} (${modelHash.slice(0, 12)}...) | Dataset=${datasetName} (${datasetRoot.slice(0, 12)}...)`
-      : `Good news: Everything looks safe and original right now on ${modelName} (${modelVersion}) and "${datasetName}"! Nobody hacked your AI.\n\n---\nTechnical Details: Model=${modelName} ${modelVersion} (${modelHash.slice(0, 12)}...) | Dataset=${datasetName} (${datasetRoot.slice(0, 12)}...)`,
-    toolsUsed: ['get_recent_incidents'],
-    suggestedAction: hasIncident
-      ? {
-          label: `Switch Back to Safe AI (${modelVersion})`,
-          action_type: 'ROLLBACK_MODEL',
-          target_id: 'latest',
-        }
-      : null,
-    forecastAlert: null,
-  }
-}
+  'Please ask a relevant question about TRUSTMESH AI (datasets, AI models, safety alerts, PSI drift forecasts, or provenance traces).'
 
 export default function AgentCopilotDrawer({
   alertCount = 0,
   onRemediationComplete,
 }) {
-  const { user, isOfflineDemo } = useAuth()
+  const { user } = useAuth()
   const [isOpen, setIsOpen] = useState(false)
   const [input, setInput] = useState('')
   const [isSending, setIsSending] = useState(false)
@@ -149,13 +45,12 @@ export default function AgentCopilotDrawer({
   const [forecastBanner, setForecastBanner] = useState(null)
   const [guardrailNotice, setGuardrailNotice] = useState(null)
   const [helperMode, setHelperMode] = useState(null)
-  const [fixedLocally, setFixedLocally] = useState(false)
   const [messages, setMessages] = useState([
     {
       id: 'welcome',
       role: 'assistant',
       content:
-        'Hi! I am TRUSTMESH Helper. Tap a question below or ask me in plain English if your AI was hacked, if weather/lighting changed, or how to fix an alert.',
+        'Hello! I am TRUSTMESH Sentinel. Ask about dataset or model integrity alerts, PSI drift forecasts, provenance traces, or remediation actions.',
       toolsUsed: [],
       suggestedAction: null,
       remediationStatus: null,
@@ -186,33 +81,6 @@ export default function AgentCopilotDrawer({
     if (!rawPrompt) setInput('')
     setGuardrailNotice(null)
     setIsSending(true)
-
-    if (isOfflineDemo) {
-      const preview = buildOfflinePreviewResponse(prompt, user?.orgSlug, fixedLocally)
-      if (preview.guardrailTriggered) {
-        setGuardrailNotice(GUARDRAIL_MESSAGE)
-      }
-      if (preview.forecastAlert) {
-        setForecastBanner(preview.forecastAlert)
-      }
-      if (preview.mode) {
-        setHelperMode(preview.mode)
-      }
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          content: preview.content,
-          toolsUsed: preview.toolsUsed,
-          suggestedAction: preview.suggestedAction,
-          remediationStatus: null,
-          guardrailTriggered: Boolean(preview.guardrailTriggered),
-        },
-      ])
-      setIsSending(false)
-      return
-    }
 
     try {
       const historyPayload = messages
@@ -249,74 +117,22 @@ export default function AgentCopilotDrawer({
         },
       ])
     } catch (err) {
-      if (err?.response) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            content:
-              err.response?.data?.message ||
-              `Helper request failed (HTTP ${err.response.status}).`,
-            toolsUsed: [],
-            suggestedAction: null,
-          },
-        ])
-      } else {
-        const preview = buildOfflinePreviewResponse(prompt, user?.orgSlug, fixedLocally)
-        if (preview.guardrailTriggered) {
-          setGuardrailNotice(GUARDRAIL_MESSAGE)
-        }
-        if (preview.forecastAlert) {
-          setForecastBanner(preview.forecastAlert)
-        }
-        if (preview.mode) {
-          setHelperMode(preview.mode)
-        }
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            content: preview.content,
-            toolsUsed: preview.toolsUsed,
-            suggestedAction: preview.suggestedAction,
-            remediationStatus: null,
-            guardrailTriggered: Boolean(preview.guardrailTriggered),
-          },
-        ])
-      }
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          content:
+            err?.response?.data?.message ||
+            (err?.response
+              ? `Assistant request failed (HTTP ${err.response.status}).`
+              : 'Unable to reach Spring Boot backend for AI Assistant.'),
+          toolsUsed: [],
+          suggestedAction: null,
+        },
+      ])
     } finally {
       setIsSending(false)
-    }
-  }
-
-  const applySimulatedFix = (msgId, action) => {
-    const isRollback = action?.action_type === 'ROLLBACK_MODEL'
-    const isQuarantine = action?.action_type === 'QUARANTINE_DATASET'
-    const successMessage = isRollback
-      ? 'Fixed! Switched back to the original Admin-approved AI model (`v1.0.0`) and cleared the alert.'
-      : isQuarantine
-      ? 'Fixed! Locked the suspicious `traffic-cam-v1` batch and cleared the alert.'
-      : 'Fixed! Scheduled an AI refresh with newer weather photos for `yolov8-traffic-detector (v1.0.0)`.'
-
-    setFixedLocally(true)
-    setForecastBanner(null)
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.id === msgId
-          ? {
-              ...m,
-              remediationStatus: {
-                ok: true,
-                message: successMessage,
-              },
-            }
-          : m
-      )
-    )
-    if (typeof onRemediationComplete === 'function') {
-      onRemediationComplete({ offlineSimulatedFix: true })
     }
   }
 
@@ -332,7 +148,7 @@ export default function AgentCopilotDrawer({
                 remediationStatus: {
                   ok: false,
                   message:
-                    'Only an Admin or Approver can apply fixes. Please log in as Approver.',
+                    'Only ORG_ADMIN or SECURITY_APPROVER can execute remediation actions.',
                 },
               }
             : m
@@ -341,17 +157,12 @@ export default function AgentCopilotDrawer({
       return
     }
 
-    if (isOfflineDemo) {
-      applySimulatedFix(msgId, action)
-      return
-    }
-
     setExecutingKey(msgId)
     try {
       const res = await executeAgentRemediation({
         actionType: action.action_type,
         targetId: action.target_id,
-        reason: 'Confirmed via TRUSTMESH Helper Copilot UI',
+        reason: 'Confirmed via TRUSTMESH Assistant UI',
       })
       setForecastBanner(null)
       setMessages((prev) =>
@@ -363,39 +174,34 @@ export default function AgentCopilotDrawer({
                   ok: true,
                   message:
                     res?.message ??
-                    'Fixed! Switched back to the original Admin-approved AI model and cleared the alert.',
+                    'Remediation completed cleanly in backend audit log.',
                 },
               }
             : m
         )
       )
       if (typeof onRemediationComplete === 'function') {
-        onRemediationComplete({ offlineSimulatedFix: false })
+        onRemediationComplete()
       }
     } catch (err) {
-      if (!err?.response) {
-        // Backend offline -> simulate clean local fix in Preview Mode
-        applySimulatedFix(msgId, action)
-      } else {
-        const status = err.response.status
-        const errMsg =
-          status === 401 || status === 403
-            ? 'Only an Admin or Approver can apply fixes. Please log in as Approver.'
-            : err.response?.data?.message || 'Unable to complete automatic fix.'
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === msgId
-              ? {
-                  ...m,
-                  remediationStatus: {
-                    ok: false,
-                    message: errMsg,
-                  },
-                }
-              : m
-          )
+      const status = err?.response?.status
+      const errMsg =
+        status === 401 || status === 403
+          ? 'Only ORG_ADMIN or SECURITY_APPROVER can apply remediation actions.'
+          : err?.response?.data?.message || 'Remediation failed — backend service unreachable or rejected the request.'
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                remediationStatus: {
+                  ok: false,
+                  message: errMsg,
+                },
+              }
+            : m
         )
-      }
+      )
     } finally {
       setExecutingKey(null)
     }
@@ -411,7 +217,7 @@ export default function AgentCopilotDrawer({
             className="clay-pill inline-flex items-center gap-2.5 rounded-2xl bg-[#1D6B52] hover:bg-[#175742] border border-[#7EC5AF]/60 px-4 py-3 text-sm font-bold text-white shadow-[0_14px_28px_-6px_rgba(19,42,44,0.32)] transition-all"
           >
             <Bot className="h-4 w-4 stroke-[2]" />
-            <span>Ask AI Helper</span>
+            <span>Ask AI Copilot</span>
             {(alertCount > 0 || forecastBanner) && (
               <span className="relative flex h-2.5 w-2.5">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FBE6C2] opacity-80" />
@@ -433,7 +239,7 @@ export default function AgentCopilotDrawer({
 
           <aside
             role="dialog"
-            aria-label="TRUSTMESH Helper"
+            aria-label="TRUSTMESH Sentinel AI Copilot"
             className="relative z-10 w-full max-w-lg h-full bg-[#e4eff0]/95 backdrop-blur-2xl border-l border-white/75 shadow-[-12px_0_40px_-10px_rgba(35,68,70,0.22)] flex flex-col"
           >
             {/* Header */}
@@ -444,12 +250,12 @@ export default function AgentCopilotDrawer({
                 </div>
                 <div>
                   <h4 className="text-sm font-bold tracking-wide text-white">
-                    TRUSTMESH Helper
+                    TRUSTMESH Sentinel AI Copilot
                   </h4>
                   <p className="text-[11px] text-[#e6f2f3]">
                     {helperMode === 'gemini-live'
                       ? 'Gemini AI Active'
-                      : 'Friendly AI Safety Guide'}{' '}
+                      : 'Security & MLOps Copilot'}{' '}
                     · {user?.orgName}
                   </p>
                 </div>
@@ -610,7 +416,7 @@ export default function AgentCopilotDrawer({
                   type="text"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder="Ask in simple words about alerts, weather drift, or proofs…"
+                  placeholder="Ask about integrity alerts, PSI drift forecasts, or provenance…"
                   className="clay-input flex-1 rounded-xl px-3.5 py-2.5 text-sm"
                 />
                 <button

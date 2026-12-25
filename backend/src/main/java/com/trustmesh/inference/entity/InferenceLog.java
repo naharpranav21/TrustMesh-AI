@@ -62,6 +62,21 @@ public class InferenceLog {
     @Builder.Default
     private VerificationStatus verificationStatus = VerificationStatus.TRUSTED;
 
+    private Double zScoreConfidence;
+
+    private Double zScoreBrightness;
+
+    private Double psiConfidence;
+
+    private Double psiBrightness;
+
+    @Column(length = 500)
+    private String driftReason;
+
+    @Column(nullable = false)
+    @Builder.Default
+    private boolean simulated = false;
+
     @Column(nullable = false, updatable = false)
     private Instant timestamp;
 

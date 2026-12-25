@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  Activity,
   CheckCircle2,
   Database,
   FileCode2,
+  FolderSearch,
+  History,
   KeyRound,
+  Play,
   Plus,
+  RotateCw,
   ShieldAlert,
   ShieldCheck,
+  Square,
   UploadCloud,
 } from 'lucide-react'
 import CopyHashButton from '../components/CopyHashButton'
@@ -17,64 +23,27 @@ import { MagneticButton } from '@/components/core/magnetic'
 import {
   approveModel,
   getDatasets,
-  getDemoDataForOrg,
+  getModelHistory,
   getModels,
+  getMonitorAllowedRoots,
+  getMonitorHistory,
+  getMonitors,
   registerModel,
+  restartMonitor,
+  startMonitor,
+  stopMonitor,
   verifyModel,
 } from '../api/trustmeshApi'
 import { useAuth } from '../context/useAuth'
 import {
-  computeFileSha256,
   formatBytes,
   formatTimestamp,
   truncateHash,
 } from '../utils/formatters'
 
-const FALLBACK_MODELS = [
-  {
-    id: 'mdl-credit-scorer-v2',
-    name: 'credit-scorer',
-    versionTag: 'v2.4.0',
-    datasetVersion: 'fin-risk-train · v4',
-    sha256:
-      '8e41c7093fa2b18d54c0e9231f6a4b7d20e8931a54f7c12d8b60e49a3c1f7021',
-    rsaVerified: true,
-    rsaStatusLabel: 'RSA-2048 Verified',
-    contributor: 'a.sharma@trustmesh.ai',
-    status: 'APPROVED',
-    updatedAt: '2026-12-03T13:20:00Z',
-  },
-  {
-    id: 'mdl-claims-vision-v3',
-    name: 'claims-vision-ocr',
-    versionTag: 'v3.1.0-rc2',
-    datasetVersion: 'claims-vision-ocr · v3',
-    sha256:
-      '5a12f48e9c701b33d6e2a0948c7b15f039d4e82a10c6b7f54d91e20a8c3b4d12',
-    rsaVerified: true,
-    rsaStatusLabel: 'RSA-2048 Verified',
-    contributor: 'm.chen@trustmesh.ai',
-    status: 'PENDING',
-    updatedAt: '2026-12-03T12:05:00Z',
-  },
-  {
-    id: 'mdl-yolo-night',
-    name: 'yolov8-traffic-detector',
-    versionTag: 'v1.0.0',
-    datasetVersion: 'traffic-cam-v1 · v1',
-    sha256:
-      '2d90b7a41e8c63f0915a72d4c8e1b0637f94a21d8c5e30b7a941d62f08e3c590',
-    rsaVerified: false,
-    rsaStatusLabel: 'Not Approved Yet',
-    contributor: 'engineer@aerovision.ai',
-    status: 'FLAGGED',
-    updatedAt: '2026-12-08T10:42:00Z',
-  },
-]
-
 function normalizeModels(raw) {
   const list = Array.isArray(raw) ? raw : raw?.models ?? raw?.items
-  if (!Array.isArray(list)) return FALLBACK_MODELS
+  if (!Array.isArray(list)) return []
   if (list.length === 0) return []
 
   return list.map((item, idx) => {
@@ -98,10 +67,10 @@ function normalizeModels(raw) {
       rsaVerified,
       rsaStatusLabel:
         rsaVerified
-          ? 'Approved by Admin'
+          ? 'RSA-2048 Verified'
           : item.rsaStatusLabel && !String(item.rsaStatusLabel).includes('RSA-2048 Verified')
           ? item.rsaStatusLabel
-          : 'Not Approved Yet',
+          : 'Awaiting RSA Approval',
       contributor: item.contributor ?? item.contributorName ?? 'Unknown',
       status,
       updatedAt: item.updatedAt ?? item.createdAt ?? '',
@@ -146,24 +115,13 @@ function RegisterModelModal({ datasetOptions, onClose, onRegistered }) {
 
     try {
       const created = await registerModel(formData)
-      onRegistered({ created, offline: false })
-    } catch {
-      const sha256 = await computeFileSha256(artifactFile)
-      onRegistered({
-        offline: true,
-        created: {
-          id: `mdl-${Date.now()}`,
-          name: modelName.trim(),
-          versionTag: versionTag.trim(),
-          datasetVersion: datasetVersion.trim() || 'unlinked',
-          sha256,
-          rsaVerified: true,
-          rsaStatusLabel: 'RSA-2048 Verified (Demo)',
-          contributor: contributor.trim() || 'local-operator@trustmesh.ai',
-          status: 'PENDING',
-          updatedAt: new Date().toISOString(),
-        },
-      })
+      onRegistered({ created })
+    } catch (err) {
+      setErrorMessage(
+        err?.response?.data?.message ||
+          err?.response?.data?.error ||
+          'Failed to register model version — backend request failed.'
+      )
     } finally {
       setIsSubmitting(false)
     }
@@ -185,7 +143,7 @@ function RegisterModelModal({ datasetOptions, onClose, onRegistered }) {
                 type="text"
                 value={modelName}
                 onChange={(e) => setModelName(e.target.value)}
-                placeholder="e.g. credit-scorer"
+                placeholder="e.g. model-artifact-name"
                 className="clay-input w-full rounded-xl px-3 py-2 text-sm"
               />
             </label>
@@ -306,12 +264,14 @@ function VerifyIntegrityModal({ model, onClose, onVerified }) {
   const [candidateFile, setCandidateFile] = useState(null)
   const [isVerifying, setIsVerifying] = useState(false)
   const [result, setResult] = useState(null)
+  const [errorMessage, setErrorMessage] = useState('')
   const fileInputRef = useRef(null)
 
   const handleRunVerify = async () => {
     if (!candidateFile) return
     setIsVerifying(true)
     setResult(null)
+    setErrorMessage('')
 
     const formData = new FormData()
     formData.append('file', candidateFile)
@@ -322,42 +282,29 @@ function VerifyIntegrityModal({ model, onClose, onVerified }) {
         response?.verified ?? response?.match ?? response?.status === 'VERIFIED'
       )
       setResult({
+        verificationId: response?.verificationId,
         matched,
         status: response?.status ?? (matched ? 'VERIFIED' : 'TAMPER'),
         expectedHash: response?.expectedSha256 ?? model.sha256,
         actualHash: response?.actualSha256 ?? response?.sha256 ?? '—',
+        incidentId: response?.incidentId ?? null,
         message:
           response?.message ??
           (matched
-            ? 'Deployed artifact matches registered SHA-256 fingerprint and RSA signature.'
-            : 'Artifact digest mismatch detected — potential tampering or unapproved weight swap.'),
-        offline: false,
+            ? 'Deployed artifact matches registered SHA-256 fingerprint.'
+            : 'SHA-256 integrity mismatch detected — incident logged.'),
       })
       onVerified?.({
         modelId: model.id,
         matched,
         approvalStatus: response?.approvalStatus,
-        offline: false,
       })
-    } catch {
-      const actualHash = await computeFileSha256(candidateFile)
-      const matched = actualHash.toLowerCase() === model.sha256.toLowerCase()
-      setResult({
-        matched,
-        status: matched ? 'VERIFIED' : 'TAMPER',
-        expectedHash: model.sha256,
-        actualHash,
-        message: matched
-          ? 'Client-side SHA-256 matches registered model fingerprint (offline verification).'
-          : 'Client-side SHA-256 mismatch — uploaded file differs from registered baseline (offline verification).',
-        offline: true,
-      })
-      onVerified?.({
-        modelId: model.id,
-        matched,
-        approvalStatus: matched ? model.status : 'FLAGGED',
-        offline: true,
-      })
+    } catch (err) {
+      setErrorMessage(
+        err?.response?.data?.message ||
+          err?.response?.data?.error ||
+          'Model integrity verification failed — backend request rejected or unreachable.'
+      )
     } finally {
       setIsVerifying(false)
     }
@@ -365,8 +312,8 @@ function VerifyIntegrityModal({ model, onClose, onVerified }) {
 
   return (
     <ModalShell
-      title={`Check Live AI File — ${model.name}`}
-      subtitle={`Upload your live AI file to make sure it matches the saved original (${model.versionTag})`}
+      title={`Verify Model Integrity — ${model.name}`}
+      subtitle={`Upload a deployed model artifact to verify against registered SHA-256 (${model.versionTag})`}
       onClose={onClose}
     >
       <div className="space-y-5">
@@ -404,6 +351,12 @@ function VerifyIntegrityModal({ model, onClose, onVerified }) {
           )}
         </div>
 
+        {errorMessage && (
+          <div className="rounded-xl border border-[#EAA3A1] bg-[#FDF1F0] px-3.5 py-2.5 text-xs font-semibold text-[#B63E3A]">
+            {errorMessage}
+          </div>
+        )}
+
         {result && (
           <div
             className={`rounded-2xl border p-4 space-y-2.5 ${
@@ -421,8 +374,8 @@ function VerifyIntegrityModal({ model, onClose, onVerified }) {
                 )}
                 <span>
                   {result.matched
-                    ? 'Safe! AI File is Original'
-                    : 'Warning: AI File Was Changed!'}
+                    ? 'Integrity Verified — SHA-256 Match'
+                    : 'Integrity Mismatch Detected'}
                 </span>
               </div>
               <StatusBadge status={result.status} />
@@ -430,6 +383,8 @@ function VerifyIntegrityModal({ model, onClose, onVerified }) {
 
             <p className="text-xs text-[#24484b] leading-relaxed">
               {result.message}
+              {result.verificationId ? ` (Verification #${result.verificationId})` : ''}
+              {result.incidentId ? ` · Incident #${result.incidentId}` : ''}
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 text-[11px] font-mono">
@@ -471,8 +426,93 @@ function VerifyIntegrityModal({ model, onClose, onVerified }) {
   )
 }
 
+function ModelHistoryModal({ model, records, isLoading, errorMessage, onClose }) {
+  return (
+    <ModalShell
+      title={`Verification History — ${model.name} (${model.versionTag})`}
+      subtitle="Persistent audit records across manual uploads, API checks, and filesystem monitoring"
+      maxWidthClass="max-w-3xl"
+      onClose={onClose}
+    >
+      <div className="space-y-4">
+        {isLoading ? (
+          <p className="py-6 text-center text-xs text-[#24484b]">
+            Loading verification records…
+          </p>
+        ) : errorMessage ? (
+          <div className="rounded-xl border border-[#EAA3A1] bg-[#FDF1F0] px-3.5 py-2.5 text-xs font-semibold text-[#B63E3A]">
+            {errorMessage}
+          </div>
+        ) : records.length === 0 ? (
+          <p className="py-6 text-center text-xs text-[#24484b]">
+            No verification checks have been recorded yet for this model version.
+          </p>
+        ) : (
+          <div className="overflow-x-auto rounded-2xl border border-white/60 bg-[#e6f2f3]/55">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#e6f2f3]/75 text-[#24484b] border-b border-[#659da0]/30">
+                <tr>
+                  <th className="px-3 py-2.5 font-semibold">Verif. ID</th>
+                  <th className="px-3 py-2.5 font-semibold">Result</th>
+                  <th className="px-3 py-2.5 font-semibold">Approval</th>
+                  <th className="px-3 py-2.5 font-semibold">Registered vs Observed</th>
+                  <th className="px-3 py-2.5 font-semibold">User / Source</th>
+                  <th className="px-3 py-2.5 font-semibold">Incident</th>
+                  <th className="px-3 py-2.5 font-semibold">Timestamp</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#659da0]/25">
+                {records.map((rec) => (
+                  <tr key={rec.verificationId} className="hover:bg-[#e6f2f3]/75">
+                    <td className="px-3 py-2.5 font-mono font-semibold text-[#132a2c]">
+                      #{rec.verificationId}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <StatusBadge
+                        status={rec.verificationResult === 'MATCH' ? 'VERIFIED' : 'TAMPER'}
+                        label={rec.verificationResult}
+                      />
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <StatusBadge status={rec.approvalStatus} />
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-[#24484b]">
+                      <div>Reg: {truncateHash(rec.registeredFingerprint, 8, 6)}</div>
+                      <div>Obs: {truncateHash(rec.observedFingerprint, 8, 6)}</div>
+                    </td>
+                    <td className="px-3 py-2.5 text-[#24484b]">
+                      <div>{rec.verifiedBy} {rec.userId ? `(#${rec.userId})` : ''}</div>
+                      <div className="font-mono text-[10px]">{rec.source}</div>
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-[#132a2c]">
+                      {rec.incidentId ? `#${rec.incidentId}` : '—'}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-[#24484b]">
+                      {formatTimestamp(rec.verificationTimestamp)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={onClose}
+            className="clay-button rounded-xl px-4 py-2 text-xs font-semibold text-[#24484b]"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </ModalShell>
+  )
+}
+
 export default function ModelRegistryView() {
-  const { user } = useAuth()
+  const { user, token } = useAuth()
   const canApprove =
     user?.role === 'SECURITY_APPROVER' || user?.role === 'ORG_ADMIN'
   const isAuditor = user?.role === 'AUDITOR'
@@ -482,20 +522,50 @@ export default function ModelRegistryView() {
   const [isUsingFallback, setIsUsingFallback] = useState(false)
   const [showRegisterModal, setShowRegisterModal] = useState(false)
   const [verifyTargetModel, setVerifyTargetModel] = useState(null)
+  const [historyTarget, setHistoryTarget] = useState(null)
   const [approvingId, setApprovingId] = useState(null)
   const [feedback, setFeedback] = useState(null)
+
+  // Real-time WatchService monitor state
+  const [monitors, setMonitors] = useState([])
+  const [monitorEvents, setMonitorEvents] = useState([])
+  const [allowedRoots, setAllowedRoots] = useState([])
+  const [monitorModelId, setMonitorModelId] = useState('')
+  const [monitorDirPath, setMonitorDirPath] = useState('')
+  const [monitorFileName, setMonitorFileName] = useState('')
+  const [isMonitorBusy, setIsMonitorBusy] = useState(false)
+  const [sseConnected, setSseConnected] = useState(false)
+
+  const refreshMonitoring = useCallback(async () => {
+    try {
+      const [mList, hList] = await Promise.all([getMonitors(), getMonitorHistory()])
+      setMonitors(Array.isArray(mList) ? mList : [])
+      setMonitorEvents(Array.isArray(hList) ? hList : [])
+    } catch {
+      // Ignore if monitor list temporarily unavailable
+    }
+  }, [])
 
   const refreshModels = useCallback(async () => {
     try {
       const data = await getModels()
-      setModels(normalizeModels(data))
+      const normalized = normalizeModels(data)
+      setModels(normalized)
       setIsUsingFallback(false)
-    } catch {
-      const orgModels = getDemoDataForOrg(user?.orgSlug).models
-      setModels(normalizeModels(orgModels))
+      const firstApproved = normalized.find((m) => m.status === 'APPROVED')
+      if (firstApproved) {
+        setMonitorModelId((prev) => prev || String(firstApproved.id))
+      }
+    } catch (err) {
       setIsUsingFallback(true)
+      setFeedback({
+        tone: 'crimson',
+        message:
+          err?.response?.data?.message ||
+          'Unable to load models from Spring Boot backend.',
+      })
     }
-  }, [user?.orgSlug])
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -506,11 +576,16 @@ export default function ModelRegistryView() {
         setModels(normalizeModels(data))
         setIsUsingFallback(false)
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return
-        const orgModels = getDemoDataForOrg(user?.orgSlug).models
-        setModels(normalizeModels(orgModels))
+        setModels([])
         setIsUsingFallback(true)
+        setFeedback({
+          tone: 'crimson',
+          message:
+            err?.response?.data?.message ||
+            'Unable to connect to Spring Boot backend for model registry.',
+        })
       })
 
     getDatasets()
@@ -525,13 +600,130 @@ export default function ModelRegistryView() {
         }
       })
       .catch(() => {
-        // Keep default dataset suggestion when offline
+        // Optional dataset suggestions unavailable
+      })
+
+    Promise.all([getMonitors(), getMonitorHistory(), getMonitorAllowedRoots()])
+      .then(([mList, hList, roots]) => {
+        if (cancelled) return
+        setMonitors(Array.isArray(mList) ? mList : [])
+        setMonitorEvents(Array.isArray(hList) ? hList : [])
+        setAllowedRoots(Array.isArray(roots) ? roots : [])
+      })
+      .catch(() => {
+        // Optional monitor fetch
       })
 
     return () => {
       cancelled = true
     }
   }, [user?.orgId, user?.orgSlug])
+
+  useEffect(() => {
+    if (!token) return undefined
+    const controller = new AbortController()
+
+    async function subscribeSse() {
+      try {
+        const res = await fetch('/api/monitor/events', {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        })
+        if (!res.ok || !res.body) return
+        setSseConnected(true)
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const frames = buffer.split('\n\n')
+          buffer = frames.pop() ?? ''
+          if (frames.some((f) => f.includes('monitor-event') || f.includes('monitor-status') || f.includes('dashboard-update'))) {
+            refreshMonitoring()
+            refreshModels()
+          }
+        }
+      } catch {
+        setSseConnected(false)
+      }
+    }
+
+    subscribeSse()
+    return () => {
+      controller.abort()
+      setSseConnected(false)
+    }
+  }, [token, refreshModels, refreshMonitoring])
+
+  const handleStartMonitor = async (event) => {
+    event.preventDefault()
+    if (!monitorModelId) {
+      setFeedback({
+        tone: 'crimson',
+        message: 'Select an APPROVED model version as the monitoring baseline.',
+      })
+      return
+    }
+    setIsMonitorBusy(true)
+    setFeedback(null)
+    try {
+      const started = await startMonitor({
+        modelVersionId: Number(monitorModelId),
+        directoryPath: monitorDirPath.trim(),
+        targetFileName: monitorFileName.trim(),
+      })
+      await refreshMonitoring()
+      setFeedback({
+        tone: 'emerald',
+        message: `WatchService started on "${started.directoryPath}" (${started.targetFileName}).`,
+      })
+    } catch (err) {
+      setFeedback({
+        tone: 'crimson',
+        message:
+          err?.response?.data?.message ||
+          err?.response?.data?.error ||
+          'Failed to start directory monitor.',
+      })
+    } finally {
+      setIsMonitorBusy(false)
+    }
+  }
+
+  const handleStopMonitor = async (id) => {
+    setIsMonitorBusy(true)
+    try {
+      await stopMonitor(id)
+      await refreshMonitoring()
+      setFeedback({ tone: 'emerald', message: `Stopped monitor #${id}.` })
+    } catch (err) {
+      setFeedback({
+        tone: 'crimson',
+        message: err?.response?.data?.message || `Failed to stop monitor #${id}.`,
+      })
+    } finally {
+      setIsMonitorBusy(false)
+    }
+  }
+
+  const handleRestartMonitor = async (id) => {
+    setIsMonitorBusy(true)
+    try {
+      await restartMonitor(id)
+      await refreshMonitoring()
+      await refreshModels()
+      setFeedback({ tone: 'emerald', message: `Restarted monitor #${id}.` })
+    } catch (err) {
+      setFeedback({
+        tone: 'crimson',
+        message: err?.response?.data?.message || `Failed to restart monitor #${id}.`,
+      })
+    } finally {
+      setIsMonitorBusy(false)
+    }
+  }
 
   const handleApproveModel = async (model) => {
     setApprovingId(model.id)
@@ -542,64 +734,63 @@ export default function ModelRegistryView() {
       await refreshModels()
       setFeedback({
         tone: 'emerald',
-        message: `Approved ${model.name} (${model.versionTag}).`,
+        message: `Approved and RSA-signed ${model.name} (${model.versionTag}).`,
       })
-    } catch {
-      setModels((prev) =>
-        prev.map((item) =>
-          item.id === model.id ? { ...item, status: 'APPROVED' } : item
-        )
-      )
-      setIsUsingFallback(true)
+    } catch (err) {
       setFeedback({
-        tone: 'amber',
-        message: `Backend offline — approved ${model.name} (${model.versionTag}) in local preview.`,
+        tone: 'crimson',
+        message:
+          err?.response?.data?.message ||
+          err?.response?.data?.error ||
+          `Failed to approve ${model.name} (${model.versionTag}).`,
       })
     } finally {
       setApprovingId(null)
     }
   }
 
-  const handleModelRegistered = async ({ created, offline }) => {
+  const handleModelRegistered = async ({ created }) => {
     setShowRegisterModal(false)
-    if (offline) {
-      setModels((prev) => [created, ...prev])
-      setIsUsingFallback(true)
-      setFeedback({
-        tone: 'amber',
-        message: `Backend offline — registered ${created.name} (${created.versionTag}) in local preview.`,
-      })
-      return
-    }
-
     await refreshModels()
     setFeedback({
       tone: 'emerald',
-      message: `Registered ${created?.name ?? 'model version'} successfully.`,
+      message: `Registered ${created?.name ?? created?.modelName ?? 'model version'} successfully.`,
     })
   }
 
-  const handleModelVerified = async ({ modelId, matched, approvalStatus, offline }) => {
-    if (offline) {
-      if (!matched) {
-        setModels((prev) =>
-          prev.map((item) =>
-            item.id === modelId ? { ...item, status: approvalStatus || 'FLAGGED' } : item
-          )
-        )
-        setFeedback({
-          tone: 'amber',
-          message: 'Backend offline — flagged model in local preview after tamper mismatch.',
-        })
-      }
-      return
-    }
-
+  const handleModelVerified = async ({ matched }) => {
     await refreshModels()
     if (!matched) {
       setFeedback({
-        tone: 'amber',
-        message: 'Tamper detected — model status updated to FLAGGED and incident recorded.',
+        tone: 'crimson',
+        message: 'Integrity mismatch detected — model flagged and TAMPER incident recorded.',
+      })
+    } else {
+      setFeedback({
+        tone: 'emerald',
+        message: 'Artifact fingerprint matched registered SHA-256 baseline.',
+      })
+    }
+  }
+
+  const handleOpenHistory = async (model) => {
+    setHistoryTarget({ model, records: [], isLoading: true, errorMessage: '' })
+    try {
+      const records = await getModelHistory(model.id)
+      setHistoryTarget({
+        model,
+        records: Array.isArray(records) ? records : [],
+        isLoading: false,
+        errorMessage: '',
+      })
+    } catch (err) {
+      setHistoryTarget({
+        model,
+        records: [],
+        isLoading: false,
+        errorMessage:
+          err?.response?.data?.message ||
+          'Failed to fetch persistent verification history from backend.',
       })
     }
   }
@@ -620,6 +811,8 @@ export default function ModelRegistryView() {
               className={`text-xs font-semibold ${
                 feedback.tone === 'emerald'
                   ? 'text-[#1D6B52]'
+                  : feedback.tone === 'crimson'
+                  ? 'text-[#B63E3A]'
                   : 'text-[#7A3E06]'
               }`}
             >
@@ -639,18 +832,18 @@ export default function ModelRegistryView() {
           className="clay-button inline-flex items-center rounded-2xl px-4 py-2 text-sm font-semibold text-[#132a2c] disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Plus className="h-4 w-4 stroke-[1.75]" />
-          <span>Add New AI Brain</span>
+          <span>Register AI Model</span>
         </MagneticButton>
       </div>
 
       {/* Model Cards Grid */}
       {models.length === 0 ? (
         <GlassCard
-          title="No AI Brains Registered Yet"
-          subtitle="Start by verifying a dataset in Check Training Photos, then register your model file here"
+          title="No AI Models Registered Yet"
+          subtitle="Start by verifying a dataset in Dataset Integrity, then register your model artifact here"
         >
           <div className="py-4 text-center text-sm text-[#24484b]">
-            Click <span className="font-semibold text-[#132a2c]">+ Add New AI Brain</span> above to upload a model artifact (for example{' '}
+            Click <span className="font-semibold text-[#132a2c]">Register AI Model</span> above to upload a model artifact (for example{' '}
             <code className="font-mono text-xs bg-white/70 px-1.5 py-0.5 rounded">test-samples/models/model_v1_valid.onnx</code>).
           </div>
         </GlassCard>
@@ -720,18 +913,28 @@ export default function ModelRegistryView() {
                       <span>
                         {approvingId === model.id
                           ? 'Approving…'
-                          : 'Approve AI Brain'}
+                          : 'Approve & RSA Sign'}
                       </span>
                     </MagneticButton>
                   ) : (
                     <span
-                      title="Only an Admin or Security Checker can approve an AI brain."
+                      title="Only ORG_ADMIN or SECURITY_APPROVER can approve a model."
                       className="inline-flex items-center gap-1.5 rounded-2xl bg-[#FBE6C2]/80 border border-[#E6B265] px-3 py-1.5 text-[11px] font-semibold text-[#7A3E06] cursor-not-allowed"
                     >
                       <KeyRound className="h-3 w-3 stroke-[1.75]" />
-                      <span>Admin Approval Needed</span>
+                      <span>Approval Restricted</span>
                     </span>
                   ))}
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenHistory(model)}
+                  title="View persistent verification history"
+                  className="clay-button inline-flex items-center gap-1.5 rounded-2xl px-3 py-1.5 text-xs font-semibold text-[#132a2c]"
+                >
+                  <History className="h-3.5 w-3.5 stroke-[1.75]" />
+                  <span>History</span>
+                </button>
 
                 <MagneticButton
                   actionArea="self"
@@ -739,15 +942,15 @@ export default function ModelRegistryView() {
                   disabled={isAuditor}
                   title={
                     isAuditor
-                      ? 'View-only account cannot run checks'
-                      : 'Upload a live AI file to make sure it was not changed'
+                      ? 'AUDITOR role has read-only access'
+                      : 'Verify deployed model artifact SHA-256 fingerprint'
                   }
                   wrapperClassName="inline-block ml-auto"
                   onClick={() => setVerifyTargetModel(model)}
                   className="clay-button inline-flex items-center rounded-2xl px-3.5 py-1.5 text-xs font-semibold text-[#132a2c] disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <ShieldCheck className="h-3.5 w-3.5 stroke-[1.75]" />
-                  <span>Check Live AI File</span>
+                  <span>Verify Integrity</span>
                 </MagneticButton>
               </div>
             </div>
@@ -771,6 +974,208 @@ export default function ModelRegistryView() {
           onVerified={handleModelVerified}
         />
       )}
+
+      {historyTarget && (
+        <ModelHistoryModal
+          model={historyTarget.model}
+          records={historyTarget.records}
+          isLoading={historyTarget.isLoading}
+          errorMessage={historyTarget.errorMessage}
+          onClose={() => setHistoryTarget(null)}
+        />
+      )}
+
+      {/* Real-Time Model File Monitoring (Java NIO WatchService + SSE) */}
+      <GlassCard
+        title="Real-Time Model File Monitoring (Java NIO WatchService)"
+        subtitle="Automatically watch a configured backend directory for creation, modification, deletion, or replacement"
+        action={
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border ${
+              sseConnected
+                ? 'bg-[#1D6B52]/15 text-[#1D6B52] border-[#1D6B52]/35'
+                : 'bg-[#e6f2f3]/80 text-[#24484b] border-white/70'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" />
+            <span>{sseConnected ? 'SSE Live Stream Active' : 'Polling / Standby'}</span>
+          </span>
+        }
+      >
+        <div className="space-y-5">
+          <form onSubmit={handleStartMonitor} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-[#24484b]">Approved Baseline Model</span>
+              <select
+                value={monitorModelId}
+                onChange={(e) => setMonitorModelId(e.target.value)}
+                disabled={!canApprove}
+                className="clay-input w-full rounded-xl px-3 py-2 text-xs"
+              >
+                <option value="">Select approved model…</option>
+                {models
+                  .filter((m) => m.status === 'APPROVED')
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.versionTag})
+                    </option>
+                  ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-[#24484b]">Monitored Directory Path</span>
+              <input
+                type="text"
+                value={monitorDirPath}
+                onChange={(e) => setMonitorDirPath(e.target.value)}
+                disabled={!canApprove}
+                placeholder="monitored-models/demo-baseline"
+                className="clay-input w-full rounded-xl px-3 py-2 text-xs font-mono"
+              />
+            </label>
+
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-[#24484b]">Target Model Filename</span>
+              <input
+                type="text"
+                value={monitorFileName}
+                onChange={(e) => setMonitorFileName(e.target.value)}
+                disabled={!canApprove}
+                placeholder="model_v1_valid.onnx"
+                className="clay-input w-full rounded-xl px-3 py-2 text-xs font-mono"
+              />
+            </label>
+
+            <MagneticButton
+              type="submit"
+              disabled={!canApprove || isMonitorBusy}
+              title={
+                canApprove
+                  ? 'Start Java WatchService monitoring'
+                  : 'Only ORG_ADMIN or SECURITY_APPROVER can configure file monitoring'
+              }
+              className="clay-pill inline-flex items-center justify-center rounded-2xl bg-[#1D6B52] hover:bg-[#175742] border border-[#56A88C]/50 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>Start Monitoring</span>
+            </MagneticButton>
+          </form>
+
+          {allowedRoots.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#24484b]">
+              <FolderSearch className="h-3.5 w-3.5 text-[#1D6B52]" />
+              <span className="font-semibold">Allowed Directories:</span>
+              {allowedRoots.map((root) => (
+                <code
+                  key={root}
+                  className="rounded-lg bg-[#e6f2f3]/80 border border-white/70 px-2 py-0.5 font-mono text-[10px] text-[#132a2c]"
+                >
+                  {root}
+                </code>
+              ))}
+            </div>
+          )}
+
+          {monitors.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="text-xs font-semibold text-[#132a2c]">Configured Watchers ({monitors.length})</div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {monitors.map((mon) => (
+                  <div
+                    key={mon.id}
+                    className="rounded-2xl border border-white/65 bg-[#e6f2f3]/70 p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-[#132a2c]">
+                          {mon.modelName} ({mon.versionTag}) — <span className="font-mono">{mon.targetFileName}</span>
+                        </div>
+                        <div className="font-mono text-[11px] text-[#24484b] break-all">
+                          {mon.directoryPath}
+                        </div>
+                      </div>
+                      <StatusBadge
+                        status={mon.status === 'RUNNING' ? 'VERIFIED' : mon.status === 'ERROR' ? 'FLAGGED' : 'PENDING'}
+                        label={mon.status}
+                      />
+                    </div>
+                    <div className="text-[11px] text-[#24484b]">
+                      {mon.lastEventSummary || 'No events yet'} · Checks: <span className="font-mono font-semibold">{mon.eventsCount}</span> · Mismatches: <span className="font-mono font-semibold text-[#B63E3A]">{mon.mismatchCount}</span>
+                    </div>
+                    {canApprove && (
+                      <div className="flex items-center gap-2 pt-1">
+                        {mon.status === 'RUNNING' && (
+                          <button
+                            type="button"
+                            disabled={isMonitorBusy}
+                            onClick={() => handleStopMonitor(mon.id)}
+                            className="clay-button inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-semibold text-[#132a2c]"
+                          >
+                            <Square className="h-3 w-3" />
+                            <span>Stop</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isMonitorBusy}
+                          onClick={() => handleRestartMonitor(mon.id)}
+                          className="clay-button inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-semibold text-[#132a2c]"
+                        >
+                          <RotateCw className="h-3 w-3" />
+                          <span>Restart</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {monitorEvents.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-[#132a2c]">Live WatchService Event History</div>
+              <div className="overflow-x-auto rounded-2xl border border-white/60 bg-[#e6f2f3]/55">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#e6f2f3]/75 text-[#24484b] border-b border-[#659da0]/30">
+                    <tr>
+                      <th className="px-3 py-2 font-semibold">Detected</th>
+                      <th className="px-3 py-2 font-semibold">Event</th>
+                      <th className="px-3 py-2 font-semibold">File</th>
+                      <th className="px-3 py-2 font-semibold">Result</th>
+                      <th className="px-3 py-2 font-semibold">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#659da0]/25">
+                    {monitorEvents.slice(0, 15).map((ev) => (
+                      <tr key={ev.id} className="hover:bg-[#e6f2f3]/75">
+                        <td className="px-3 py-2 font-mono text-[11px] text-[#24484b] whitespace-nowrap">
+                          {formatTimestamp(ev.detectedAt)}
+                        </td>
+                        <td className="px-3 py-2 font-mono font-semibold text-[#132a2c]">
+                          {ev.eventType}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[#132a2c]">{ev.fileName}</td>
+                        <td className="px-3 py-2">
+                          <StatusBadge
+                            status={ev.matched ? 'VERIFIED' : 'TAMPER'}
+                            label={ev.matched ? 'MATCH' : 'MISMATCH'}
+                          />
+                        </td>
+                        <td className="px-3 py-2 text-[#24484b]">
+                          {ev.details}
+                          {ev.incidentId ? ` (Incident #${ev.incidentId})` : ''}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      </GlassCard>
     </div>
   )
 }

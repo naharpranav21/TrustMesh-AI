@@ -72,6 +72,22 @@ def test_psi_forecast_and_chat_with_mocked_backend(monkeypatch):
                     "sha256Fingerprint": "b239d1b9e8be711e",
                 }
             ]
+        if path.startswith("/api/inferences/drift-analysis"):
+            return {
+                "modelName": "yolov8-traffic-detector",
+                "modelVersion": "v1.0.0",
+                "totalSamplesAnalyzed": 4,
+                "baselineSampleCount": 2,
+                "driftEventsInWindow": 2,
+                "psi_10": 0.1842,
+                "psi_20": 0.1120,
+                "driftVelocityPerHour": 0.1323,
+                "moderateThreshold": 0.10,
+                "criticalThreshold": 0.25,
+                "hoursToModerateBreach": 0.0,
+                "hoursToCriticalBreach": 0.5,
+                "status": "MODERATE_DRIFT",
+            }
         if path == "/api/inferences":
             return [
                 {"id": 101, "modelVersion": "v1.0.0", "confidenceScore": 0.55, "verificationStatus": "DRIFT_DETECTED"},

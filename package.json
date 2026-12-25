@@ -1,12 +1,13 @@
 {
   "name": "trustmesh-ai",
   "private": true,
-  "description": "Short root scripts to run and test TrustMesh AI services in VS Code",
+  "description": "Cross-platform root scripts for TrustMesh AI (macOS, Linux, Windows)",
   "scripts": {
-    "agent": "agent-service/.venv/bin/uvicorn agent_copilot:app --app-dir agent-service --host 0.0.0.0 --port 8000",
-    "backend": "cd backend && JAVA_HOME=\"/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home\" ./mvnw spring-boot:run",
-    "frontend": "npm --prefix frontend start",
-    "start": "npm --prefix frontend start",
-    "test": "agent-service/.venv/bin/pytest agent-service -v && (cd backend && JAVA_HOME=\"/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home\" ./mvnw test) && npm --prefix frontend run build && npm --prefix frontend run lint"
+    "agent": "node scripts/run.mjs agent",
+    "backend": "node scripts/run.mjs backend",
+    "frontend": "node scripts/run.mjs frontend",
+    "start": "node scripts/run.mjs frontend",
+    "build:jar": "node scripts/run.mjs build:jar",
+    "test": "node scripts/run.mjs test"
   }
 }

@@ -1,6 +1,8 @@
 package com.trustmesh.dataset.controller;
 
+import com.trustmesh.dataset.dto.DatasetComparisonResponse;
 import com.trustmesh.dataset.dto.DatasetSummaryResponse;
+import com.trustmesh.dataset.dto.DatasetVerificationRecordResponse;
 import com.trustmesh.dataset.dto.DatasetVerificationResponse;
 import com.trustmesh.dataset.dto.DatasetVersionResponse;
 import com.trustmesh.dataset.service.DatasetIntegrityService;
@@ -70,6 +72,20 @@ public class DatasetController {
     @GetMapping("/{datasetId}/versions")
     public List<DatasetVersionResponse> listVersions(@PathVariable Long datasetId) {
         return datasetIntegrityService.listVersions(datasetId);
+    }
+
+    @GetMapping("/{datasetId}/history")
+    public List<DatasetVerificationRecordResponse> listVerificationHistory(@PathVariable Long datasetId) {
+        return datasetIntegrityService.listVerificationHistory(datasetId);
+    }
+
+    @GetMapping("/{datasetId}/compare")
+    public DatasetComparisonResponse compareVersions(
+            @PathVariable Long datasetId,
+            @RequestParam(value = "baseVersionId", required = false) Long baseVersionId,
+            @RequestParam(value = "targetVersionId", required = false) Long targetVersionId
+    ) {
+        return datasetIntegrityService.compareVersions(datasetId, baseVersionId, targetVersionId);
     }
 
     @DeleteMapping("/{datasetId}")

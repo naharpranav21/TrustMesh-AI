@@ -4,24 +4,30 @@ import {
   AlertTriangle,
   Box,
   Building2,
+  CheckCircle2,
+  Clock,
+  Cpu,
   Database,
+  Eye,
   GitBranch,
   LogOut,
   Menu,
   RefreshCw,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   TrendingUp,
   X,
 } from 'lucide-react'
 import GlassCard from './components/GlassCard'
 import StatusBadge from './components/StatusBadge'
 import { Magnetic, MagneticButton } from '@/components/core/magnetic'
-import { getDashboardSummary, getDemoDataForOrg } from './api/trustmeshApi'
+import { getDashboardSummary } from './api/trustmeshApi'
 import { useAuth } from './context/useAuth'
 import AgentCopilotDrawer from './components/AgentCopilotDrawer'
 import { formatTimestamp } from './utils/formatters'
 import DatasetIntegrityView from './views/DatasetIntegrityView'
+import IncidentManagementView from './views/IncidentManagementView'
 import InferenceExplorerView from './views/InferenceExplorerView'
 import LoginView from './views/LoginView'
 import ModelRegistryView from './views/ModelRegistryView'
@@ -29,84 +35,71 @@ import ModelRegistryView from './views/ModelRegistryView'
 const NAV_TABS = [
   {
     id: 'overview',
-    label: 'Home',
+    label: 'Overview',
     icon: Activity,
-    subtitle: 'Simple view of your training photos, AI brain, and live safety checks.',
+    subtitle:
+      'Central telemetry across registered datasets, RSA-signed AI models, WatchService file monitors, and incidents.',
     status: 'HEALTHY',
   },
   {
     id: 'datasets',
-    label: 'Check Training Photos',
+    label: 'Dataset Integrity',
     icon: Database,
-    subtitle: 'Upload training photos to save an original batch or spot edited and extra photos.',
+    subtitle:
+      'Register baseline datasets, verify SHA-256 Merkle roots, and inspect perceptual dHash file diffs.',
     status: 'VERIFIED',
   },
   {
     id: 'models',
-    label: 'Check AI Brain (Model)',
+    label: 'Model Registry',
     icon: Box,
-    subtitle: 'Save AI model files, get Admin approval, and make sure live files were not swapped.',
+    subtitle:
+      'Register AI model artifacts, sign with RSA-2048, manage WatchService monitors, and verify integrity.',
     status: 'APPROVED',
   },
   {
     id: 'lineage',
-    label: 'Live AI History',
+    label: 'Inference Monitoring',
     icon: GitBranch,
-    subtitle: 'See recent AI predictions and click any row to open its AI Proof Card.',
+    subtitle:
+      'Monitor simulated inference logs, inspect Java PSI drift baselines, and trace cryptographic provenance.',
     status: 'TRUSTED',
+  },
+  {
+    id: 'incidents',
+    label: 'Incident Management',
+    icon: ShieldAlert,
+    subtitle:
+      'Track, investigate, filter, and resolve dataset, model, WatchService, and drift incidents.',
+    status: 'HEALTHY',
   },
 ]
 
-const FALLBACK_SUMMARY = {
-  verifiedDatasets: 18,
-  totalDatasets: 19,
-  approvedModels: 12,
-  flaggedModels: 2,
-  monitoredInferences: 48290,
-  tamperingAlerts: 2,
-  driftNotices: 3,
-  incidents: [
-    {
-      id: 'INC-2048',
-      kind: 'TAMPER',
-      title: 'Saved photo folder changed on traffic-cam-v1',
-      source: 'Check Training Photos',
-      detail: 'Expected sha256:9f84…c12a, observed 3b19…e804.',
-      timestamp: '4m ago',
-    },
-    {
-      id: 'INC-2047',
-      kind: 'DRIFT',
-      title: 'Weather & lighting shift on yolov8-traffic-detector (v1.0.0)',
-      source: 'Live AI History',
-      detail: 'Camera brightness dropped in rainy traffic scenes.',
-      timestamp: '19m ago',
-    },
-    {
-      id: 'INC-2045',
-      kind: 'TAMPER',
-      title: 'Live AI file changed on yolov8-traffic-detector',
-      source: 'Check AI Brain (Model)',
-      detail: 'Live file digest does not match saved v1.0.0 baseline.',
-      timestamp: '1h ago',
-    },
-    {
-      id: 'INC-2042',
-      kind: 'DRIFT',
-      title: 'Output confidence entropy shift on triage-llm-7b',
-      source: 'Inference Monitor',
-      detail: 'Mean token calibration entropy increased +14.2% over 24h window.',
-      timestamp: '3h ago',
-    },
-  ],
+const EMPTY_SUMMARY = {
+  verifiedDatasets: 0,
+  totalDatasets: 0,
+  totalModels: 0,
+  approvedModels: 0,
+  flaggedModels: 0,
+  activeMonitors: 0,
+  totalVerificationChecks: 0,
+  openIncidents: 0,
+  monitoredInferences: 0,
+  tamperingAlerts: 0,
+  driftNotices: 0,
+  incidents: [],
+  verificationHistory: [],
+  modelIntegrityTrends: [],
+  activityTimeline: [],
+  monitors: [],
   health: {
-    datasetMerkleVerificationRate: 94.7,
-    modelSignatureCoverage: 85.7,
-    inferenceBaselineStability: 91.2,
+    datasetMerkleVerificationRate: 0,
+    modelSignatureCoverage: 0,
+    inferenceBaselineStability: 0,
   },
 }
 
-function toNumber(value, fallback) {
+function toNumber(value, fallback = 0) {
   const num = Number(value)
   return Number.isFinite(num) ? num : fallback
 }
@@ -120,168 +113,190 @@ function resolveIncidentKind(rawType) {
   if (normalized.includes('DRIFT') || normalized.includes('SHIFT')) {
     return 'DRIFT'
   }
+  if (normalized.includes('REMEDIATION')) {
+    return 'REMEDIATION'
+  }
   return 'TAMPER'
 }
 
 function normalizeIncidents(rawList) {
-  if (!Array.isArray(rawList)) {
-    return FALLBACK_SUMMARY.incidents
-  }
-  if (rawList.length === 0) {
-    return []
-  }
-
+  if (!Array.isArray(rawList)) return []
   return rawList.map((item, idx) => ({
-    id: item.id ?? item.incidentId ?? `INC-${idx + 1}`,
+    id: item.id ?? item.incidentId ?? idx + 1,
     kind: resolveIncidentKind(
-      item.kind ?? item.type ?? item.incidentType ?? item.category ?? item.status
+      item.kind ?? item.incidentType ?? item.category ?? item.type
     ),
-    title: item.title ?? item.summary ?? item.message ?? 'Security incident detected',
-    source: item.source ?? item.component ?? item.target ?? 'TrustMesh Monitor',
+    severity: item.severity ?? 'HIGH',
+    status: String(item.status ?? (item.resolved ? 'RESOLVED' : 'OPEN')).toUpperCase(),
+    title: item.title ?? item.summary ?? 'Security incident detected',
+    source: item.source ?? item.targetEntityType ?? 'TrustMesh Monitor',
     detail: item.detail ?? item.description ?? '',
-    timestamp: item.timestamp ?? item.detectedAt ?? item.createdAt ?? 'Just now',
+    timestamp: item.timestamp ?? item.detectedAt ?? item.createdAt ?? '',
   }))
 }
 
 function normalizeDashboardSummary(raw) {
   if (!raw || typeof raw !== 'object') {
-    return FALLBACK_SUMMARY
+    return EMPTY_SUMMARY
   }
 
   const healthSource = raw.pipelineHealth ?? raw.health ?? {}
-  const incidentsSource = raw.incidents ?? raw.recentIncidents ?? raw.securityIncidents
+  const incidentsSource = raw.incidents ?? raw.recentIncidents ?? []
 
   return {
-    verifiedDatasets: toNumber(
-      raw.verifiedDatasets ?? raw.datasets?.verified,
-      FALLBACK_SUMMARY.verifiedDatasets
-    ),
-    totalDatasets: toNumber(
-      raw.totalDatasets ?? raw.datasets?.total,
-      FALLBACK_SUMMARY.totalDatasets
-    ),
-    approvedModels: toNumber(
-      raw.approvedModels ?? raw.models?.approved,
-      FALLBACK_SUMMARY.approvedModels
-    ),
-    flaggedModels: toNumber(
-      raw.flaggedModels ?? raw.models?.flagged,
-      FALLBACK_SUMMARY.flaggedModels
-    ),
-    monitoredInferences: toNumber(
-      raw.monitoredInferences ?? raw.inferences?.monitored ?? raw.totalInferences,
-      FALLBACK_SUMMARY.monitoredInferences
-    ),
-    tamperingAlerts: toNumber(
-      raw.tamperingAlerts ?? raw.tamperAlerts ?? raw.tamperCount ?? raw.anomalies?.tampering,
-      FALLBACK_SUMMARY.tamperingAlerts
-    ),
-    driftNotices: toNumber(
-      raw.driftNotices ?? raw.driftAlerts ?? raw.driftCount ?? raw.anomalies?.drift,
-      FALLBACK_SUMMARY.driftNotices
-    ),
+    verifiedDatasets: toNumber(raw.verifiedDatasets),
+    totalDatasets: toNumber(raw.totalDatasets),
+    totalModels: toNumber(raw.totalModels),
+    approvedModels: toNumber(raw.approvedModels),
+    flaggedModels: toNumber(raw.flaggedModels),
+    activeMonitors: toNumber(raw.activeMonitors),
+    totalVerificationChecks: toNumber(raw.totalVerificationChecks),
+    openIncidents: toNumber(raw.openIncidents),
+    monitoredInferences: toNumber(raw.monitoredInferences ?? raw.totalInferences),
+    tamperingAlerts: toNumber(raw.tamperingAlerts ?? raw.tamperAlerts),
+    driftNotices: toNumber(raw.driftNotices ?? raw.driftAlerts),
     incidents: normalizeIncidents(incidentsSource),
+    verificationHistory: Array.isArray(raw.verificationHistory)
+      ? raw.verificationHistory
+      : [],
+    modelIntegrityTrends: Array.isArray(raw.modelIntegrityTrends)
+      ? raw.modelIntegrityTrends
+      : [],
+    activityTimeline: Array.isArray(raw.activityTimeline)
+      ? raw.activityTimeline
+      : [],
+    monitors: Array.isArray(raw.monitors) ? raw.monitors : [],
     health: {
       datasetMerkleVerificationRate: clampPercent(
-        healthSource.datasetMerkleVerificationRate ??
-          raw.datasetMerkleVerificationRate ??
-          FALLBACK_SUMMARY.health.datasetMerkleVerificationRate
+        healthSource.datasetMerkleVerificationRate
       ),
-      modelSignatureCoverage: clampPercent(
-        healthSource.modelSignatureCoverage ??
-          raw.modelSignatureCoverage ??
-          FALLBACK_SUMMARY.health.modelSignatureCoverage
-      ),
+      modelSignatureCoverage: clampPercent(healthSource.modelSignatureCoverage),
       inferenceBaselineStability: clampPercent(
-        healthSource.inferenceBaselineStability ??
-          raw.inferenceBaselineStability ??
-          FALLBACK_SUMMARY.health.inferenceBaselineStability
+        healthSource.inferenceBaselineStability
       ),
     },
   }
 }
 
 function buildKpiCards(summary) {
-  const openAnomaliesTotal = summary.tamperingAlerts + summary.driftNotices
-
   return [
     {
-      label: 'Safe Photo Folders',
+      label: 'Registered Datasets',
       targetTab: 'datasets',
-      value: summary.verifiedDatasets.toLocaleString(),
+      value: summary.totalDatasets.toLocaleString(),
       icon: Database,
       meta: (
         <span className="text-[#24484b]">
-          <span className="font-mono font-bold text-[#132a2c]">
-            {summary.totalDatasets}
+          <span className="font-mono font-bold text-[#134E3A]">
+            {summary.verifiedDatasets} verified
           </span>{' '}
-          total photo folders saved
+          with SHA-256 Merkle root
         </span>
       ),
     },
     {
-      label: 'Safe AI Brains',
+      label: 'Registered AI Models',
       targetTab: 'models',
-      value: summary.approvedModels.toLocaleString(),
-      icon: Box,
+      value: summary.totalModels.toLocaleString(),
+      icon: Cpu,
       meta: (
         <span className="flex items-center gap-2">
           <span className="text-[#134E3A] font-mono font-bold">
-            {summary.approvedModels} safe
+            {summary.approvedModels} verified
           </span>
           <span className="text-[#132a2c]/35">·</span>
           <span className="text-[#8F2220] font-mono font-bold">
-            {summary.flaggedModels} warning
+            {summary.flaggedModels} flagged
           </span>
         </span>
       ),
     },
     {
-      label: 'Live AI Checks',
-      targetTab: 'lineage',
-      value: summary.monitoredInferences.toLocaleString(),
-      icon: Activity,
-      meta: <span className="text-[#24484b]">Predictions checked live</span>,
+      label: 'Verified Models',
+      targetTab: 'models',
+      value: summary.approvedModels.toLocaleString(),
+      icon: ShieldCheck,
+      meta: <span className="text-[#24484b]">RSA-2048 signed baseline</span>,
     },
     {
-      label: 'Active Warnings',
-      targetTab: 'lineage',
-      value: openAnomaliesTotal.toLocaleString(),
-      icon: AlertTriangle,
+      label: 'Flagged Models',
+      targetTab: 'models',
+      value: summary.flaggedModels.toLocaleString(),
+      icon: Box,
+      meta: (
+        <span className="text-[#8F2220] font-semibold">
+          Integrity mismatch or unapproved
+        </span>
+      ),
+    },
+    {
+      label: 'Active File Monitors',
+      targetTab: 'models',
+      value: summary.activeMonitors.toLocaleString(),
+      icon: Eye,
+      meta: <span className="text-[#24484b]">Java NIO WatchService</span>,
+    },
+    {
+      label: 'Verification Checks',
+      targetTab: 'datasets',
+      value: summary.totalVerificationChecks.toLocaleString(),
+      icon: CheckCircle2,
+      meta: <span className="text-[#24484b]">Dataset, model &amp; monitor checks</span>,
+    },
+    {
+      label: 'Open Incidents',
+      targetTab: 'incidents',
+      value: summary.openIncidents.toLocaleString(),
+      icon: ShieldAlert,
       meta: (
         <span className="flex items-center gap-2">
           <span className="text-[#8F2220] font-mono font-bold">
-            {summary.tamperingAlerts} hacked/changed
+            {summary.tamperingAlerts} integrity
           </span>
           <span className="text-[#132a2c]/35">·</span>
           <span className="text-[#7A3E06] font-mono font-bold">
-            {summary.driftNotices} weather shift
+            {summary.driftNotices} drift
           </span>
+        </span>
+      ),
+    },
+    {
+      label: 'Drift Alerts',
+      targetTab: 'lineage',
+      value: summary.driftNotices.toLocaleString(),
+      icon: TrendingUp,
+      meta: (
+        <span className="text-[#24484b]">
+          Across{' '}
+          <span className="font-mono font-bold text-[#132a2c]">
+            {summary.monitoredInferences}
+          </span>{' '}
+          inference events
         </span>
       ),
     },
   ]
 }
 
-function buildHealthMetrics(health) {
+function buildHealthMetrics(summary) {
   return [
     {
-      label: 'Original Training Photos',
-      value: health.datasetMerkleVerificationRate,
+      label: 'Dataset Merkle Integrity',
+      value: summary.totalDatasets > 0 ? summary.health.datasetMerkleVerificationRate : null,
       barClass: 'bg-[#1D6B52]',
-      caption: 'Photo folders still matching their saved original fingerprint',
+      caption: 'Registered datasets matching baseline SHA-256 Merkle root',
     },
     {
-      label: 'Admin-Approved AI Brains',
-      value: health.modelSignatureCoverage,
+      label: 'RSA-2048 Model Coverage',
+      value: summary.totalModels > 0 ? summary.health.modelSignatureCoverage : null,
       barClass: 'bg-[#132a2c]',
-      caption: 'AI model files signed and approved by your admin',
+      caption: 'AI model artifacts signed and approved by authorized approver',
     },
     {
-      label: 'Steady AI Predictions',
-      value: health.inferenceBaselineStability,
+      label: 'Inference Baseline Stability',
+      value: summary.monitoredInferences > 0 ? summary.health.inferenceBaselineStability : null,
       barClass: 'bg-[#C7771A]',
-      caption: 'Live predictions behaving normally without sudden shifts',
+      caption: 'Inference events within configured Z-score and PSI thresholds',
     },
   ]
 }
@@ -314,6 +329,7 @@ function IncidentRow({ incident }) {
               <span className="text-sm font-bold text-[#24484b]">
                 {incident.source}
               </span>
+              <StatusBadge status={incident.status} />
             </div>
             <p className="mt-1 text-base font-bold text-[#132a2c]">
               {incident.title}
@@ -323,17 +339,12 @@ function IncidentRow({ incident }) {
                 {incident.detail}
               </p>
             )}
-            {isDrift && (
-              <p className="mt-2 text-sm text-[#7A3E06] font-bold italic">
-                Lighting or input weather changed — needs a look, nobody hacked your AI
-              </p>
-            )}
           </div>
         </div>
 
         <div className="flex flex-col items-end gap-2 shrink-0">
           <StatusBadge status={incident.kind} />
-          <span className="font-mono text-sm text-[#24484b]">
+          <span className="font-mono text-xs text-[#24484b]">
             {formatTimestamp(incident.timestamp)}
           </span>
         </div>
@@ -342,33 +353,120 @@ function IncidentRow({ incident }) {
   )
 }
 
+function VerificationHistoryChart({ points }) {
+  if (!Array.isArray(points) || points.length === 0) {
+    return (
+      <div className="rounded-2xl border border-white/60 bg-[#e6f2f3]/65 px-4 py-8 text-center text-sm text-[#24484b]">
+        No verification checks recorded yet. Register or verify a dataset or model to populate historical check trends.
+      </div>
+    )
+  }
+
+  const maxTotal = Math.max(
+    1,
+    ...points.map((pt) => toNumber(pt.matches) + toNumber(pt.mismatches))
+  )
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-end gap-4 text-xs font-semibold text-[#24484b]">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2.5 w-2.5 rounded-sm bg-[#1D6B52]" />
+          Verified Match
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2.5 w-2.5 rounded-sm bg-[#B63E3A]" />
+          Integrity Mismatch
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-7 gap-3 items-end min-h-[150px] pt-2">
+        {points.slice(-14).map((pt, idx) => {
+          const matches = toNumber(pt.matches)
+          const mismatches = toNumber(pt.mismatches)
+          const matchHeight = Math.round((matches / maxTotal) * 100)
+          const mismatchHeight = Math.round((mismatches / maxTotal) * 100)
+
+          return (
+            <div
+              key={`${pt.label}-${idx}`}
+              className="flex flex-col items-center gap-2 rounded-xl bg-[#e6f2f3]/75 border border-white/65 px-2 py-3"
+            >
+              <div className="w-full h-24 flex items-end justify-center gap-1.5">
+                <div
+                  title={`${matches} matched`}
+                  className="w-3.5 rounded-t-md bg-[#1D6B52] transition-all duration-300"
+                  style={{ height: `${Math.max(matches > 0 ? 12 : 4, matchHeight)}%` }}
+                />
+                <div
+                  title={`${mismatches} mismatched`}
+                  className="w-3.5 rounded-t-md bg-[#B63E3A] transition-all duration-300"
+                  style={{
+                    height: `${Math.max(mismatches > 0 ? 12 : 4, mismatchHeight)}%`,
+                  }}
+                />
+              </div>
+              <div className="text-center">
+                <div className="font-mono text-[11px] font-bold text-[#132a2c]">
+                  {matches}/{mismatches}
+                </div>
+                <div className="font-mono text-[10px] text-[#24484b] truncate max-w-[72px]">
+                  {pt.label}
+                </div>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 function OverviewDashboard({
   summary,
-  isUsingFallback,
+  backendError,
+  sseConnected,
   isLoading,
   onRefresh,
   onNavigate,
 }) {
   const kpiCards = buildKpiCards(summary)
-  const healthMetrics = buildHealthMetrics(summary.health)
+  const healthMetrics = buildHealthMetrics(summary)
   const kpiSpring = { bounce: 0.1 }
 
   return (
     <div className="space-y-6">
-      {/* Subtle Telemetry Source Bar */}
-      <div className="flex items-center justify-between text-sm text-[#24484b]">
-        <div className="flex items-center gap-2">
+      {/* Live Backend & WatchService Stream Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-[#24484b]">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center gap-2">
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                backendError ? 'bg-[#B63E3A]' : 'bg-[#1D6B52]'
+              }`}
+            />
+            <span className="font-bold text-[#132a2c]">
+              {backendError
+                ? 'Backend Request Failed'
+                : 'Spring Boot Backend Connected'}
+            </span>
+          </div>
           <span
-            className={`h-2.5 w-2.5 rounded-full ${
-              isUsingFallback ? 'bg-[#C7771A]' : 'bg-[#1D6B52]'
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold border ${
+              sseConnected
+                ? 'bg-[#1D6B52]/12 text-[#1D6B52] border-[#1D6B52]/35'
+                : 'bg-[#e6f2f3]/80 text-[#24484b] border-white/70'
             }`}
-          />
-          <span className="font-bold text-[#132a2c]">
-            {isUsingFallback
-              ? 'Offline Preview — showing sample data'
-              : 'Live Protection Active'}
+          >
+            <Eye className="h-3 w-3" />
+            <span>
+              {sseConnected
+                ? 'WatchService SSE Live'
+                : 'WatchService Standby'}
+            </span>
           </span>
         </div>
+
         <MagneticButton
           onClick={onRefresh}
           disabled={isLoading}
@@ -378,11 +476,21 @@ function OverviewDashboard({
           <RefreshCw
             className={`h-3.5 w-3.5 stroke-[2] ${isLoading ? 'animate-spin' : ''}`}
           />
-          <span>Start Fresh</span>
+          <span>Refresh</span>
         </MagneticButton>
       </div>
 
-      {/* Top 4-Column Aqua-Slate Clay Clickable KPI Tiles */}
+      {backendError && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-[#EAA3A1] bg-[#FDF1F0] px-4 py-3 text-xs font-semibold text-[#B63E3A] flex items-center gap-2"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>{backendError}</span>
+        </div>
+      )}
+
+      {/* 8 Real Backend KPI Tiles */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
         {kpiCards.map((card) => {
           const Icon = card.icon
@@ -408,7 +516,7 @@ function OverviewDashboard({
                     range={260}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-[#24484b] tracking-wide uppercase">
+                      <span className="text-xs font-bold text-[#24484b] tracking-wide uppercase">
                         {card.label}
                       </span>
                       <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#e6f2f3]/80 border border-white/60 text-[#132a2c]">
@@ -418,7 +526,7 @@ function OverviewDashboard({
                     <div className="mt-3 text-2xl font-bold font-mono tracking-tight text-[#132a2c]">
                       {card.value}
                     </div>
-                    <div className="mt-2 text-sm">{card.meta}</div>
+                    <div className="mt-2 text-xs">{card.meta}</div>
                   </Magnetic>
                 </GlassCard>
               </button>
@@ -427,25 +535,188 @@ function OverviewDashboard({
         })}
       </div>
 
-      {/* Bottom 65% / 35% Two-Column Split */}
+      {/* Verification History Graph & Model Integrity Trends */}
+      <div className="grid grid-cols-1 lg:grid-cols-[12fr_8fr] gap-6 items-start">
+        <GlassCard
+          title="Verification History Graph"
+          subtitle="Matches vs. integrity mismatches across dataset, model, and WatchService checks"
+        >
+          <VerificationHistoryChart points={summary.verificationHistory} />
+        </GlassCard>
+
+        <GlassCard
+          title="Model Integrity Trends"
+          subtitle="Per-model verification ratio and current approval posture"
+        >
+          {summary.modelIntegrityTrends.length === 0 ? (
+            <div className="rounded-2xl border border-white/60 bg-[#e6f2f3]/65 px-4 py-8 text-center text-sm text-[#24484b]">
+              No registered models yet. Register and verify a model in Model Registry.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {summary.modelIntegrityTrends.map((trend) => {
+                const total = trend.matchCount + trend.mismatchCount
+                const passRate =
+                  total > 0 ? Math.round((trend.matchCount / total) * 100) : 100
+
+                return (
+                  <div
+                    key={trend.modelVersionId}
+                    className="rounded-2xl bg-[#e6f2f3]/75 border border-white/65 p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-sm font-bold text-[#132a2c] truncate">
+                          {trend.modelName}
+                        </span>
+                        <span className="ml-2 rounded-lg bg-white/75 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#24484b]">
+                          {trend.versionTag}
+                        </span>
+                      </div>
+                      <StatusBadge status={trend.approvalStatus} />
+                    </div>
+                    <div className="flex items-center justify-between text-xs font-mono text-[#24484b]">
+                      <span>
+                        Matches: <strong className="text-[#1D6B52]">{trend.matchCount}</strong> ·
+                        Mismatches:{' '}
+                        <strong className="text-[#B63E3A]">{trend.mismatchCount}</strong>
+                      </span>
+                      <span>{passRate}% pass</span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-[#132a2c]/15 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          trend.mismatchCount > 0 ? 'bg-[#C7771A]' : 'bg-[#1D6B52]'
+                        }`}
+                        style={{ width: `${passRate}%` }}
+                      />
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </GlassCard>
+      </div>
+
+      {/* Live WatchService Monitoring Status & Recent Activity Timeline */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <GlassCard
+          title="Live Monitoring Status (WatchService)"
+          subtitle="Real-time filesystem monitors guarding registered model directories"
+          action={
+            <button
+              type="button"
+              onClick={() => onNavigate('models')}
+              className="text-xs font-bold text-[#132a2c] hover:underline"
+            >
+              Manage Monitors →
+            </button>
+          }
+        >
+          {summary.monitors.length === 0 ? (
+            <div className="rounded-2xl border border-white/60 bg-[#e6f2f3]/65 px-4 py-6 text-center text-sm text-[#24484b]">
+              No WatchService directory monitors configured yet. Start monitoring from{' '}
+              <span className="font-semibold text-[#132a2c]">Model Registry</span>.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {summary.monitors.map((mon) => (
+                <div
+                  key={mon.id}
+                  className="rounded-2xl bg-[#e6f2f3]/75 border border-white/65 p-3.5 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-[#132a2c]">
+                        {mon.modelName} ({mon.versionTag})
+                      </span>
+                      <StatusBadge status={mon.status} />
+                    </div>
+                    <p className="mt-1 font-mono text-[11px] text-[#24484b] truncate">
+                      {mon.directoryPath}/{mon.targetFileName}
+                    </p>
+                  </div>
+                  <div className="text-right font-mono text-[11px] text-[#24484b]">
+                    <div>
+                      Events: <strong>{mon.eventsCount}</strong> · Alerts:{' '}
+                      <strong className="text-[#B63E3A]">{mon.mismatchCount}</strong>
+                    </div>
+                    <div>Checked: {formatTimestamp(mon.lastCheckedAt)}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </GlassCard>
+
+        <GlassCard
+          title="Recent Activity Timeline"
+          subtitle="Chronological stream of verifications, WatchService events, and incidents"
+        >
+          {summary.activityTimeline.length === 0 ? (
+            <div className="rounded-2xl border border-white/60 bg-[#e6f2f3]/65 px-4 py-6 text-center text-sm text-[#24484b]">
+              No verification or monitoring activity recorded yet.
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
+              {summary.activityTimeline.map((item, idx) => (
+                <div
+                  key={`${item.category}-${idx}`}
+                  className="rounded-xl bg-[#e6f2f3]/75 border border-white/65 px-3.5 py-2.5 flex items-start justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Clock className="h-3.5 w-3.5 mt-1 shrink-0 text-[#24484b]" />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-mono font-bold uppercase text-[#24484b]">
+                          {item.category}
+                        </span>
+                        <span className="text-xs font-bold text-[#132a2c] truncate">
+                          {item.title}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[#24484b] truncate">
+                        {item.detail}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <StatusBadge status={item.status} />
+                    <span className="font-mono text-[10px] text-[#24484b]">
+                      {formatTimestamp(item.timestamp)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </GlassCard>
+      </div>
+
+      {/* Bottom 65% / 35% Two-Column Split: Recent Incidents + Pipeline Scorecard */}
       <div className="grid grid-cols-1 lg:grid-cols-[13fr_7fr] gap-6 items-start">
         <GlassCard
-          title="Recent Warnings & Alerts"
-          subtitle="Clear split between changed/hacked files and weather or lighting changes"
+          title="Recent Security & Drift Incidents"
+          subtitle="Clear separation between integrity mismatches and statistical inference drift"
           action={
-            <span className="clay-pill rounded-2xl bg-[#e6f2f3] border border-white/65 px-3 py-1 font-mono text-sm font-bold text-[#132a2c]">
-              {summary.incidents.length} alerts
-            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('incidents')}
+              className="clay-pill rounded-2xl bg-[#e6f2f3] border border-white/65 px-3 py-1 font-mono text-xs font-bold text-[#132a2c] hover:bg-white transition-colors"
+            >
+              {summary.incidents.length} alerts · Manage →
+            </button>
           }
         >
           <div className="space-y-3">
             {summary.incidents.length === 0 ? (
               <div className="rounded-2xl border border-white/60 bg-[#e6f2f3]/65 px-4 py-6 text-center text-sm text-[#24484b]">
-                No warnings or incidents recorded yet. Upload a dataset in{' '}
+                No incidents recorded yet. Upload a dataset in{' '}
                 <span className="font-semibold text-[#132a2c]">
-                  Check Training Photos
+                  Dataset Integrity
                 </span>{' '}
-                or test a live prediction to start monitoring.
+                or run a model/inference check.
               </div>
             ) : (
               summary.incidents.map((incident) => (
@@ -456,8 +727,8 @@ function OverviewDashboard({
         </GlassCard>
 
         <GlassCard
-          title="Safety Scorecard"
-          subtitle="Live check across your photos, AI brains, and predictions"
+          title="Pipeline Integrity Scorecard"
+          subtitle="Calculated from live PostgreSQL/H2 verification records"
         >
           <div className="space-y-4">
             {healthMetrics.map((metric) => (
@@ -470,20 +741,22 @@ function OverviewDashboard({
                     {metric.label}
                   </span>
                   <span className="font-mono text-sm font-bold text-[#132a2c]">
-                    {metric.value.toFixed(1)}%
+                    {metric.value === null
+                      ? 'No data available'
+                      : `${metric.value.toFixed(1)}%`}
                   </span>
                 </div>
                 <div
                   className="h-2.5 w-full rounded-full bg-[#132a2c]/15 overflow-hidden"
                   role="progressbar"
                   aria-label={metric.label}
-                  aria-valuenow={metric.value}
+                  aria-valuenow={metric.value ?? 0}
                   aria-valuemin={0}
                   aria-valuemax={100}
                 >
                   <div
                     className={`h-full rounded-full transition-all duration-500 ${metric.barClass}`}
-                    style={{ width: `${metric.value}%` }}
+                    style={{ width: `${metric.value ?? 0}%` }}
                   />
                 </div>
                 <p className="text-sm text-[#24484b]">{metric.caption}</p>
@@ -496,73 +769,52 @@ function OverviewDashboard({
   )
 }
 
-const EMPTY_SUMMARY = {
-  verifiedDatasets: 0,
-  totalDatasets: 0,
-  approvedModels: 0,
-  flaggedModels: 0,
-  monitoredInferences: 0,
-  tamperingAlerts: 0,
-  driftNotices: 0,
-  incidents: [],
-  health: {
-    datasetMerkleVerificationRate: 100,
-    modelSignatureCoverage: 100,
-    inferenceBaselineStability: 100,
-  },
-}
-
 export default function App() {
-  const { user, isAuthenticated, logout } = useAuth()
+  const { user, token, isAuthenticated, logout } = useAuth()
   const [activeTab, setActiveTab] = useState('overview')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [summary, setSummary] = useState(EMPTY_SUMMARY)
-  const [isUsingFallback, setIsUsingFallback] = useState(false)
+  const [backendError, setBackendError] = useState(null)
+  const [sseConnected, setSseConnected] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
 
-  const handleRefresh = useCallback(
-    async (opts = {}) => {
-      if (!isAuthenticated) return
-      if (opts?.offlineSimulatedFix) {
-        setSummary((prev) => ({
-          ...prev,
-          tamperingAlerts: 0,
-          flaggedModels: 0,
-          incidents: prev.incidents.filter((inc) => inc.kind !== 'TAMPER'),
-        }))
-        return
-      }
-      setIsLoading(true)
-      try {
-        const data = await getDashboardSummary()
-        setSummary(normalizeDashboardSummary(data))
-        setIsUsingFallback(false)
-      } catch {
-        const orgFallback = getDemoDataForOrg(user?.orgSlug).summary
-        setSummary(normalizeDashboardSummary(orgFallback))
-        setIsUsingFallback(true)
-      } finally {
-        setIsLoading(false)
-      }
-    },
-    [isAuthenticated, user?.orgSlug]
-  )
+  const handleRefresh = useCallback(async () => {
+    if (!isAuthenticated) return
+    setIsLoading(true)
+    try {
+      const data = await getDashboardSummary()
+      setSummary(normalizeDashboardSummary(data))
+      setBackendError(null)
+    } catch (err) {
+      setSummary(EMPTY_SUMMARY)
+      setBackendError(
+        err?.response?.data?.message ||
+          err?.message ||
+          'Unable to load telemetry from Spring Boot backend.'
+      )
+    } finally {
+      setIsLoading(false)
+    }
+  }, [isAuthenticated])
 
   useEffect(() => {
-    if (!isAuthenticated || activeTab !== 'overview') return undefined
+    if (!isAuthenticated) return undefined
     let cancelled = false
 
     getDashboardSummary()
       .then((data) => {
         if (cancelled) return
         setSummary(normalizeDashboardSummary(data))
-        setIsUsingFallback(false)
+        setBackendError(null)
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return
-        const orgFallback = getDemoDataForOrg(user?.orgSlug).summary
-        setSummary(normalizeDashboardSummary(orgFallback))
-        setIsUsingFallback(true)
+        setSummary(EMPTY_SUMMARY)
+        setBackendError(
+          err?.response?.data?.message ||
+            err?.message ||
+            'Unable to load telemetry from Spring Boot backend.'
+        )
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false)
@@ -573,6 +825,50 @@ export default function App() {
     }
   }, [activeTab, isAuthenticated, user?.orgId, user?.orgSlug])
 
+  useEffect(() => {
+    if (!isAuthenticated || !token) return undefined
+    const controller = new AbortController()
+
+    async function subscribeSse() {
+      try {
+        const res = await fetch('/api/monitor/events', {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        })
+        if (!res.ok || !res.body) return
+        setSseConnected(true)
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const frames = buffer.split('\n\n')
+          buffer = frames.pop() ?? ''
+          if (
+            frames.some(
+              (f) =>
+                f.includes('monitor-event') ||
+                f.includes('monitor-status') ||
+                f.includes('dashboard-update')
+            )
+          ) {
+            handleRefresh()
+          }
+        }
+      } catch {
+        setSseConnected(false)
+      }
+    }
+
+    subscribeSse()
+    return () => {
+      controller.abort()
+      setSseConnected(false)
+    }
+  }, [isAuthenticated, token, handleRefresh])
+
   if (!isAuthenticated) {
     return <LoginView />
   }
@@ -580,14 +876,28 @@ export default function App() {
   const currentTab =
     NAV_TABS.find((tab) => tab.id === activeTab) ?? NAV_TABS[0]
 
-  const headerStatus =
-    activeTab === 'overview'
-      ? summary.tamperingAlerts > 0 || summary.flaggedModels > 0
-        ? 'FLAGGED'
-        : summary.driftNotices > 0
-        ? 'DRIFT_DETECTED'
-        : 'TRUSTED'
-      : currentTab.status
+  const hasAnyRecords =
+    summary.totalDatasets > 0 ||
+    summary.totalModels > 0 ||
+    summary.monitoredInferences > 0 ||
+    summary.openIncidents > 0 ||
+    summary.incidents.length > 0
+
+  const hasUnresolvedIntegrityFailure =
+    summary.openIncidents > 0 ||
+    summary.tamperingAlerts > 0 ||
+    summary.flaggedModels > 0 ||
+    summary.totalDatasets > summary.verifiedDatasets
+
+  const headerStatus = !hasAnyRecords
+    ? null
+    : hasUnresolvedIntegrityFailure
+    ? 'ATTENTION_REQUIRED'
+    : summary.driftNotices > 0
+    ? 'DRIFT_DETECTED'
+    : activeTab === 'overview'
+    ? 'TRUSTED'
+    : currentTab.status
 
   return (
     <div className="min-h-screen bg-[#e4eff0] text-[#132a2c] flex flex-col md:flex-row">
@@ -716,29 +1026,40 @@ export default function App() {
                 {currentTab.subtitle}
               </p>
             </div>
-            <StatusBadge status={headerStatus} />
+            {headerStatus && <StatusBadge status={headerStatus} />}
           </header>
 
           {activeTab === 'overview' && (
             <OverviewDashboard
               summary={summary}
-              isUsingFallback={isUsingFallback}
+              backendError={backendError}
+              sseConnected={sseConnected}
               isLoading={isLoading}
               onRefresh={handleRefresh}
               onNavigate={setActiveTab}
             />
           )}
 
-          {activeTab === 'datasets' && <DatasetIntegrityView />}
+          {activeTab === 'datasets' && (
+            <DatasetIntegrityView onDataChanged={handleRefresh} />
+          )}
 
-          {activeTab === 'models' && <ModelRegistryView />}
+          {activeTab === 'models' && (
+            <ModelRegistryView onDataChanged={handleRefresh} />
+          )}
 
-          {activeTab === 'lineage' && <InferenceExplorerView />}
+          {activeTab === 'lineage' && (
+            <InferenceExplorerView onDataChanged={handleRefresh} />
+          )}
+
+          {activeTab === 'incidents' && (
+            <IncidentManagementView onIncidentUpdated={handleRefresh} />
+          )}
         </div>
       </main>
 
       <AgentCopilotDrawer
-        alertCount={summary.tamperingAlerts + summary.driftNotices}
+        alertCount={summary.openIncidents}
         onRemediationComplete={handleRefresh}
       />
     </div>

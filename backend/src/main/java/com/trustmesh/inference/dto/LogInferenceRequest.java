@@ -15,6 +15,7 @@ public record LogInferenceRequest(
         String modelFingerprintUsed,
         String runtimeModelSha256,
         String executionEnv,
-        String environment
+        String environment,
+        Boolean simulated
 ) {
 }

@@ -26,6 +26,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
@@ -36,6 +37,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 @Component
+@ConditionalOnProperty(name = "trustmesh.seed.enabled", havingValue = "true", matchIfMissing = false)
 @RequiredArgsConstructor
 public class DataSeeder implements ApplicationRunner {
 
@@ -50,7 +52,7 @@ public class DataSeeder implements ApplicationRunner {
     private final SecurityIncidentRepository securityIncidentRepository;
     private final ObjectMapper objectMapper;
 
-    @Value("${trustmesh.seed.demo-telemetry:true}")
+    @Value("${trustmesh.seed.demo-telemetry:false}")
     private boolean seedDemoTelemetry;
 
     @Override

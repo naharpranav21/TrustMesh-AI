@@ -328,33 +328,6 @@ def _backend_post(path: str, payload: dict[str, Any]) -> Any:
         return resp.json()
 
 
-def _compute_psi(expected_probs: list[float], actual_probs: list[float]) -> float:
-    eps = 1e-4
-    psi = 0.0
-    for exp_p, act_p in zip(expected_probs, actual_probs):
-        e = max(exp_p, eps)
-        a = max(act_p, eps)
-        psi += (a - e) * math.log(a / e)
-    return round(psi, 4)
-
-
-def _bucket_distribution(values: list[float], cutoffs: list[float]) -> list[float]:
-    if not values:
-        return [1.0 / (len(cutoffs) + 1)] * (len(cutoffs) + 1)
-    counts = [0] * (len(cutoffs) + 1)
-    for v in values:
-        placed = False
-        for idx, cutoff in enumerate(cutoffs):
-            if v < cutoff:
-                counts[idx] += 1
-                placed = True
-                break
-        if not placed:
-            counts[-1] += 1
-    total = len(values)
-    return [c / total for c in counts]
-
-
 def _normalize_incident_type(raw_type: str) -> str:
     upper = (raw_type or "").strip().upper()
     if upper in ("TAMPER", "TAMPER_ALERT", "MODEL_MISMATCH"):
@@ -428,93 +401,46 @@ def get_recent_incidents(limit: int = 10) -> dict:
 
 
 def get_psi_trend_and_forecast(model_version: str = "v1.0.0") -> dict:
-    """Reads recent PSI_10 and PSI_20 history from inference telemetry, computes linear drift velocity (delta PSI/hour), and predicts time until breaching 0.10 (moderate) and 0.25 (critical) cutoffs."""
+    """Fetches Java DriftAnalysisService statistical & PSI metrics (mean, stddev, Z-score, PSI_10, PSI_20, velocity, and breach ETAs) from Spring Boot."""
     _record_tool("get_psi_trend_and_forecast")
+    safe_version = (model_version or "").strip()
+    query = f"/api/inferences/drift-analysis?modelVersion={safe_version}" if safe_version else "/api/inferences/drift-analysis"
     try:
-        inferences = _backend_get("/api/inferences")
-        models = _backend_get("/api/models")
+        analysis = _backend_get(query)
+        if not isinstance(analysis, dict):
+            return {
+                "source": "spring-boot-live",
+                "error": "Unexpected response from Java DriftAnalysisService.",
+                "modelVersion": model_version,
+            }
+        return {
+            "source": "spring-boot-java-drift-service",
+            "modelName": analysis.get("modelName", "active-model"),
+            "modelVersion": analysis.get("modelVersion", model_version),
+            "sampleCount": analysis.get("totalSamplesAnalyzed", 0),
+            "baselineSampleCount": analysis.get("baselineSampleCount", 0),
+            "driftEventsInWindow": analysis.get("driftEventsInWindow", 0),
+            "confidenceMean": analysis.get("confidenceMean", 0.0),
+            "confidenceStdDev": analysis.get("confidenceStdDev", 0.0),
+            "brightnessMean": analysis.get("brightnessMean", 0.0),
+            "brightnessStdDev": analysis.get("brightnessStdDev", 0.0),
+            "psi_10": analysis.get("psi_10", analysis.get("psiConfidence10", 0.0)),
+            "psi_20": analysis.get("psi_20", analysis.get("psiConfidence20", 0.0)),
+            "psiBrightness10": analysis.get("psiBrightness10", 0.0),
+            "driftVelocityPerHour": analysis.get("driftVelocityPerHour", 0.0),
+            "moderateThreshold": analysis.get("moderateThreshold", 0.10),
+            "criticalThreshold": analysis.get("criticalThreshold", 0.25),
+            "hoursToModerateBreach": analysis.get("hoursToModerateBreach"),
+            "hoursToCriticalBreach": analysis.get("hoursToCriticalBreach"),
+            "status": analysis.get("status", "STABLE"),
+            "summary": analysis.get("summary", ""),
+        }
     except Exception as exc:
         return {
             "source": "offline-error",
-            "error": f"Unable to compute PSI trend: {exc}",
+            "error": f"Unable to fetch Java drift analysis: {exc}",
             "modelVersion": model_version,
         }
-
-    target_model = None
-    for m in models or []:
-        if (m.get("versionTag") or "").lower() == (model_version or "").lower():
-            target_model = m
-            break
-    if not target_model and models:
-        target_model = models[0]
-
-    resolved_version = target_model.get("versionTag") if target_model else model_version
-    resolved_name = target_model.get("modelName") if target_model else "active-model"
-
-    scoped_logs = [
-        log
-        for log in (inferences or [])
-        if not target_model or log.get("modelVersion") == resolved_version
-    ]
-    if not scoped_logs:
-        scoped_logs = inferences or []
-
-    trusted_confs = [
-        float(x.get("confidenceScore", x.get("confidence", 0.9)))
-        for x in scoped_logs
-        if (x.get("verificationStatus") or x.get("status")) == "TRUSTED"
-    ]
-    if not trusted_confs:
-        trusted_confs = [0.92, 0.94, 0.95, 0.93]
-
-    recent_confs = [
-        float(x.get("confidenceScore", x.get("confidence", 0.9)))
-        for x in scoped_logs[:20]
-    ]
-    cutoffs = [0.65, 0.80, 0.90]
-    expected_dist = _bucket_distribution(trusted_confs, cutoffs)
-    psi_10 = _compute_psi(expected_dist, _bucket_distribution(recent_confs[:10], cutoffs))
-    psi_20 = _compute_psi(expected_dist, _bucket_distribution(recent_confs[:20], cutoffs))
-
-    drift_count = sum(
-        1
-        for x in scoped_logs[:20]
-        if (x.get("verificationStatus") or x.get("status")) == "DRIFT_DETECTED"
-    )
-    velocity_per_hour = round(max(0.0, (psi_10 - psi_20) * 1.5 + drift_count * 0.012), 4)
-
-    def _eta_hours(threshold: float) -> Optional[float]:
-        if psi_10 >= threshold:
-            return 0.0
-        if velocity_per_hour <= 0.0005:
-            return None
-        return round((threshold - psi_10) / velocity_per_hour, 2)
-
-    eta_moderate = _eta_hours(0.10)
-    eta_critical = _eta_hours(0.25)
-
-    if psi_10 >= 0.25:
-        status = "CRITICAL_BREACH"
-    elif psi_10 >= 0.10:
-        status = "MODERATE_DRIFT"
-    else:
-        status = "STABLE"
-
-    return {
-        "source": "spring-boot-live",
-        "modelName": resolved_name,
-        "modelVersion": resolved_version,
-        "sampleCount": len(scoped_logs),
-        "driftEventsInWindow": drift_count,
-        "psi_10": psi_10,
-        "psi_20": psi_20,
-        "driftVelocityPerHour": velocity_per_hour,
-        "moderateThreshold": 0.10,
-        "criticalThreshold": 0.25,
-        "hoursToModerateBreach": eta_moderate,
-        "hoursToCriticalBreach": eta_critical,
-        "status": status,
-    }
 
 
 def inspect_provenance_lineage(prediction_id: str = "latest") -> dict:

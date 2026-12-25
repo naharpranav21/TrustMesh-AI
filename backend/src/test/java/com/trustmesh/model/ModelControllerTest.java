@@ -185,5 +185,46 @@ class ModelControllerTest {
                         .andExpect(status().isOk())
                         .andReturn().getResponse().getContentAsString()
         ).get("approvalStatus").asString());
+
+        // Matching fingerprint must NOT auto-approve a previously FLAGGED model or clear alerts
+        mockMvc.perform(multipart("/api/models/{versionId}/verify-integrity", versionId)
+                        .file(new MockMultipartFile("file", "fraud-gnn.onnx", "application/octet-stream", modelBytes))
+                        .header("Authorization", authHeader))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verified").value(true))
+                .andExpect(jsonPath("$.status").value("VERIFIED"))
+                .andExpect(jsonPath("$.approvalStatus").value("FLAGGED"));
+
+        // Persistent verification history contains all completed checks
+        mockMvc.perform(get("/api/models/{versionId}/history", versionId)
+                        .header("Authorization", authHeader))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(4))
+                .andExpect(jsonPath("$[0].modelName").value("fraud-gnn-prod"))
+                .andExpect(jsonPath("$[0].verificationResult").value("MATCH"))
+                .andExpect(jsonPath("$[0].approvalStatus").value("FLAGGED"));
+    }
+
+    @Test
+    void rejectsInvalidDigitalSignatureOnModelRegistration() throws Exception {
+        byte[] modelBytes = "weights-signed-test".getBytes(StandardCharsets.UTF_8);
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(2048);
+        KeyPair keyPair = kpg.generateKeyPair();
+
+        String publicKeyPem = "-----BEGIN PUBLIC KEY-----\n"
+                + Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded())
+                + "\n-----END PUBLIC KEY-----";
+        String badSignature = Base64.getEncoder().encodeToString("corrupted-rsa-sig".getBytes(StandardCharsets.UTF_8));
+
+        mockMvc.perform(multipart("/api/models/register")
+                        .file(new MockMultipartFile("file", "bad-sig.onnx", "application/octet-stream", modelBytes))
+                        .header("Authorization", authHeader)
+                        .param("modelName", "invalid-sig-model")
+                        .param("versionTag", "v1.0.0")
+                        .param("digitalSignature", badSignature)
+                        .param("publicKeyPem", publicKeyPem)
+                        .param("contributor", "m.chen@trustmesh.ai"))
+                .andExpect(status().isBadRequest());
     }
 }

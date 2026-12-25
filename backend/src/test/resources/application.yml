@@ -10,3 +10,10 @@ spring:
   jpa:
     hibernate:
       ddl-auto: create-drop
+
+trustmesh:
+  seed:
+    enabled: true
+    demo-telemetry: true
+  monitor:
+    allowed-roots: ${java.io.tmpdir},./monitored-models,../monitored-models,./test-samples/models,../test-samples/models

@@ -1,5 +1,6 @@
 package com.trustmesh.dataset.dto;
 
+import java.time.Instant;
 import java.util.List;
 
 public record DatasetVerificationResponse(
@@ -10,6 +11,8 @@ public record DatasetVerificationResponse(
         String expectedMerkleRoot,
         String actualMerkleRoot,
         String verifiedBy,
+        long processingTimeMs,
+        Instant verifiedAt,
         List<FileDiffEntry> files
 ) {
 }

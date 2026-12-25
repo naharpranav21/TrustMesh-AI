@@ -1,41 +1,13 @@
 import { useState } from 'react'
-import { Building2, KeyRound, Lock, Mail, Shield, Sparkles, User } from 'lucide-react'
+import { Building2, KeyRound, Lock, Mail, Shield, User } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import { MagneticButton } from '@/components/core/magnetic'
-import StatusBadge from '../components/StatusBadge'
-
-const DEMO_PRESETS = [
-  {
-    id: 'aero-approver',
-    label: 'AeroVision (Approver)',
-    org: 'AeroVision Defense',
-    role: 'SECURITY_APPROVER',
-    email: 'approver@aerovision.ai',
-    password: 'Password123!',
-  },
-  {
-    id: 'aero-engineer',
-    label: 'AeroVision (ML Engineer)',
-    org: 'AeroVision Defense',
-    role: 'ML_ENGINEER',
-    email: 'engineer@aerovision.ai',
-    password: 'Password123!',
-  },
-  {
-    id: 'medscan-admin',
-    label: 'MedScan (Admin)',
-    org: 'MedScan Diagnostics',
-    role: 'ORG_ADMIN',
-    email: 'admin@medscan.io',
-    password: 'Password123!',
-  },
-]
 
 export default function LoginView() {
   const { login, registerCompany } = useAuth()
   const [mode, setMode] = useState('login')
-  const [email, setEmail] = useState('approver@aerovision.ai')
-  const [password, setPassword] = useState('Password123!')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
   const [companyName, setCompanyName] = useState('')
   const [fullName, setFullName] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -59,25 +31,12 @@ export default function LoginView() {
     } catch (err) {
       const apiMsg =
         err?.response?.data?.message ||
-        (mode === 'login'
-          ? 'Invalid credentials or backend unavailable.'
+        (!err?.response
+          ? 'Backend server is unavailable. Start the Spring Boot server and try again.'
+          : mode === 'login'
+          ? 'Invalid email or password.'
           : 'Unable to register organization. Check your inputs.')
       setErrorMessage(apiMsg)
-    } finally {
-      setIsSubmitting(false)
-    }
-  }
-
-  const handleDemoLogin = async (preset) => {
-    setErrorMessage('')
-    setMode('login')
-    setEmail(preset.email)
-    setPassword(preset.password)
-    setIsSubmitting(true)
-    try {
-      await login(preset.email, preset.password)
-    } catch {
-      setErrorMessage(`Demo sign-in failed for ${preset.email}`)
     } finally {
       setIsSubmitting(false)
     }
@@ -98,47 +57,30 @@ export default function LoginView() {
                   TRUSTMESH AI
                 </p>
                 <p className="text-xs text-[#e6f2f3]">
-                  Simple AI Safety &amp; File Checker
+                  Data, Model &amp; Inference Integrity Platform
                 </p>
               </div>
             </div>
 
             <div className="space-y-3">
               <h2 className="text-2xl font-bold tracking-tight leading-snug text-white">
-                Keep Every Company&apos;s Photos &amp; AI Models Separate and Safe
+                Isolated Cryptographic Integrity Assurance for Every Organization
               </h2>
               <p className="text-sm text-[#e6f2f3] leading-relaxed">
-                Each company gets its own private workspace with its own admin key, original training photos, and live safety alerts.
+                Register your organization to generate a dedicated RSA-2048 keypair, verify dataset Merkle roots, monitor AI model files with Java NIO WatchService, and track inference drift securely.
               </p>
             </div>
           </div>
 
-          <div className="mt-8 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#e6f2f3]">
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Quick Demo Login</span>
-            </div>
-            <div className="space-y-2">
-              {DEMO_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => handleDemoLogin(preset)}
-                  className="w-full flex items-center justify-between gap-2 rounded-2xl bg-white/18 hover:bg-white/28 border border-white/35 px-3.5 py-2.5 text-left transition-all disabled:opacity-50"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-white truncate">
-                      {preset.label}
-                    </p>
-                    <p className="text-[11px] font-mono text-[#e6f2f3] truncate">
-                      {preset.email}
-                    </p>
-                  </div>
-                  <StatusBadge status={preset.role} />
-                </button>
-              ))}
-            </div>
+          <div className="mt-8 rounded-2xl bg-white/15 border border-white/30 p-4 space-y-1.5 text-xs text-[#e6f2f3]">
+            <p className="font-bold text-white uppercase tracking-wider">
+              First-Time Setup
+            </p>
+            <p className="leading-relaxed">
+              No pre-seeded accounts exist. Switch to{' '}
+              <span className="font-bold text-white">Register Organization</span>{' '}
+              to create your workspace and administrator account.
+            </p>
           </div>
         </div>
 

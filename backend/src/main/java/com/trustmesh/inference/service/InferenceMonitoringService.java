@@ -37,6 +37,7 @@ public class InferenceMonitoringService {
     private final ModelVersionRepository modelVersionRepository;
     private final DatasetVersionRepository datasetVersionRepository;
     private final SecurityIncidentRepository securityIncidentRepository;
+    private final DriftAnalysisService driftAnalysisService;
 
     @Transactional(readOnly = true)
     public List<InferenceLogResponse> listInferences(String statusFilter) {
@@ -85,6 +86,7 @@ public class InferenceMonitoringService {
                 255.0
         );
         String executionEnv = firstNonBlank(request.executionEnv(), request.environment(), "prod-us-east-1a");
+        boolean simulated = Boolean.TRUE.equals(request.simulated());
         String modelFingerprintUsed = firstNonBlank(
                 request.modelFingerprintUsed(),
                 request.runtimeModelSha256(),
@@ -111,6 +113,8 @@ public class InferenceMonitoringService {
                     .modelFingerprintUsed(modelFingerprintUsed)
                     .executionEnv(executionEnv)
                     .verificationStatus(VerificationStatus.MODEL_MISMATCH)
+                    .driftReason("Runtime SHA-256 fingerprint mismatch against registered model baseline.")
+                    .simulated(simulated)
                     .timestamp(Instant.now())
                     .build());
 
@@ -133,25 +137,14 @@ public class InferenceMonitoringService {
             return toResponse(saved);
         }
 
-        List<InferenceLog> baseline = inferenceLogRepository
-                .findTop30ByOrgIdAndModelVersionIdAndVerificationStatusOrderByTimestampDesc(
-                        orgId,
-                        modelVersion.getId(),
-                        VerificationStatus.TRUSTED
-                );
-
-        boolean confidenceDrift = isStatisticalOutlier(
+        DriftAnalysisService.DriftEvaluation eval = driftAnalysisService.evaluateCandidate(
+                orgId,
+                modelVersion.getId(),
                 confidenceScore,
-                baseline.stream().map(InferenceLog::getConfidenceScore).toList(),
-                CONFIDENCE_ZERO_STD_DELTA
-        );
-        boolean brightnessDrift = isStatisticalOutlier(
-                inputBrightnessMean,
-                baseline.stream().map(InferenceLog::getInputBrightnessMean).toList(),
-                BRIGHTNESS_ZERO_STD_DELTA
+                inputBrightnessMean
         );
 
-        boolean driftDetected = confidenceDrift || brightnessDrift;
+        boolean driftDetected = eval.driftDetected();
         VerificationStatus finalStatus = driftDetected
                 ? VerificationStatus.DRIFT_DETECTED
                 : VerificationStatus.TRUSTED;
@@ -167,49 +160,33 @@ public class InferenceMonitoringService {
                 .modelFingerprintUsed(modelFingerprintUsed)
                 .executionEnv(executionEnv)
                 .verificationStatus(finalStatus)
+                .zScoreConfidence(eval.zScoreConfidence())
+                .zScoreBrightness(eval.zScoreBrightness())
+                .psiConfidence(eval.psiConfidence10())
+                .psiBrightness(eval.psiBrightness10())
+                .driftReason(eval.reason())
+                .simulated(simulated)
                 .timestamp(Instant.now())
                 .build());
 
         if (driftDetected) {
-            String reason = confidenceDrift && brightnessDrift
-                    ? "confidenceScore and inputBrightnessMean"
-                    : confidenceDrift ? "confidenceScore" : "inputBrightnessMean";
-
             securityIncidentRepository.save(SecurityIncident.builder()
                     .orgId(orgId)
                     .createdByUserId(userId)
                     .incidentType("DRIFT")
-                    .severity("MEDIUM")
+                    .severity(eval.psiConfidence10() >= DriftAnalysisService.PSI_CRITICAL_THRESHOLD ? "HIGH" : "MEDIUM")
                     .targetEntityType("INFERENCE_LOG")
                     .targetEntityId(saved.getId())
                     .actor(executionEnv)
                     .title("Statistical shift detected on "
                             + modelVersion.getModelName() + " (" + modelVersion.getVersionTag() + ")")
-                    .description("Statistical shift detected — requires review, not auto-classified as attack. "
-                            + reason + " deviated >" + DRIFT_SIGMA_THRESHOLD + "σ from rolling baseline.")
+                    .description("Statistical shift detected — requires review, not auto-classified as attack. " + eval.reason())
                     .resolved(false)
                     .timestamp(Instant.now())
                     .build());
         }
 
         return toResponse(saved);
-    }
-
-    private boolean isStatisticalOutlier(double value, List<Double> baseline, double zeroStdDelta) {
-        if (baseline.size() < MIN_BASELINE_SAMPLES) {
-            return false;
-        }
-        double mean = baseline.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
-        double variance = baseline.stream()
-                .mapToDouble(v -> Math.pow(v - mean, 2))
-                .average()
-                .orElse(0.0);
-        double stdDev = Math.sqrt(variance);
-
-        if (stdDev > 1e-6) {
-            return Math.abs(value - mean) > DRIFT_SIGMA_THRESHOLD * stdDev;
-        }
-        return Math.abs(value - mean) > zeroStdDelta;
     }
 
     private ModelVersion resolveModelVersion(Long orgId, LogInferenceRequest request) {
@@ -275,7 +252,13 @@ public class InferenceMonitoringService {
                 datasetVersion != null ? datasetVersion.getDataset().getName() : null,
                 datasetVersion != null ? datasetVersion.getVersionTag() : null,
                 datasetVersion != null ? datasetVersion.getContributor() : null,
-                model != null ? model.getContributor() : null
+                model != null ? model.getContributor() : null,
+                log.getZScoreConfidence(),
+                log.getZScoreBrightness(),
+                log.getPsiConfidence(),
+                log.getPsiBrightness(),
+                log.getDriftReason(),
+                log.isSimulated()
         );
     }
 

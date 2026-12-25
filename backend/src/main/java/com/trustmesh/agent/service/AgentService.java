@@ -24,6 +24,7 @@ import com.trustmesh.model.entity.ModelVersion;
 import com.trustmesh.model.repository.ModelVersionRepository;
 import com.trustmesh.provenance.dto.DashboardSummaryResponse;
 import com.trustmesh.provenance.dto.DashboardSummaryResponse.SecurityIncidentResponse;
+import com.trustmesh.provenance.entity.IncidentStatus;
 import com.trustmesh.provenance.entity.SecurityIncident;
 import com.trustmesh.provenance.repository.SecurityIncidentRepository;
 import com.trustmesh.provenance.service.ProvenanceService;
@@ -189,6 +190,9 @@ public class AgentService {
             if (!inc.isResolved() && "MODEL_VERSION".equals(inc.getTargetEntityType())
                     && target.getId().equals(inc.getTargetEntityId())) {
                 inc.setResolved(true);
+                inc.setStatus(IncidentStatus.RESOLVED);
+                inc.setResolutionTimestamp(Instant.now());
+                inc.setResolvedBy(actor.email());
                 securityIncidentRepository.save(inc);
             }
         }

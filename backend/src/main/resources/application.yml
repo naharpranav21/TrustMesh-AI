@@ -32,4 +32,7 @@ trustmesh:
   agent:
     url: ${TRUSTMESH_AGENT_URL:http://127.0.0.1:8000/api/agent/chat}
   seed:
+    enabled: ${TRUSTMESH_SEED_ENABLED:false}
     demo-telemetry: ${TRUSTMESH_SEED_DEMO_TELEMETRY:false}
+  monitor:
+    allowed-roots: ${TRUSTMESH_MONITOR_ALLOWED_ROOTS:./monitored-models,../monitored-models,./test-samples/models,../test-samples/models}

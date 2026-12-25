@@ -219,30 +219,30 @@ export default function LineageDrawer({ inference, onClose }) {
   const handleDownloadSafetyPass = () => {
     const passText = [
       '====================================================',
-      '           TRUSTMESH AI — SAFETY PASS',
+      '    TRUSTMESH AI — PROVENANCE CERTIFICATE',
       '====================================================',
-      `Prediction ID: #${trace.inferenceId}`,
-      `Checked On:    ${formatTimestamp(trace.inferenceEvent.timestamp)}`,
+      `Inference ID: #${trace.inferenceId}`,
+      `Checked On:   ${formatTimestamp(trace.inferenceEvent.timestamp)}`,
       '',
-      '1. What the AI Predicted:',
-      `   Answer:     ${trace.inferenceEvent.predictionLabel}`,
+      '1. Inference Event:',
+      `   Prediction: ${trace.inferenceEvent.predictionLabel}`,
       `   Confidence: ${(trace.inferenceEvent.confidenceScore * 100).toFixed(1)}%`,
       `   Status:     ${trace.inferenceEvent.verificationStatus}`,
-      `   Computer:   ${trace.inferenceEvent.executionHost}`,
+      `   Host Env:   ${trace.inferenceEvent.executionHost}`,
       '',
-      '2. Is the AI File Original?',
-      `   AI Brain:   ${trace.modelArtifact.modelName} (${trace.modelArtifact.modelVersion})`,
-      `   Original?:  ${trace.modelArtifact.hashMatch ? 'YES — File matches saved original' : 'NO — File was changed or swapped!'}`,
+      '2. Model Artifact Integrity:',
+      `   AI Model:   ${trace.modelArtifact.modelName} (${trace.modelArtifact.modelVersion})`,
+      `   Match?:     ${trace.modelArtifact.hashMatch ? 'YES — Matches registered SHA-256 baseline' : 'NO — Integrity mismatch detected'}`,
       `   Saved Hash: ${trace.modelArtifact.expectedSha256}`,
       `   Live Hash:  ${trace.modelArtifact.runtimeSha256}`,
       '',
-      '3. Are the Training Photos Original?',
-      `   Folder:     ${trace.trainingDataset.datasetName} (${trace.trainingDataset.datasetVersion})`,
+      '3. Training Dataset Integrity:',
+      `   Dataset:    ${trace.trainingDataset.datasetName} (${trace.trainingDataset.datasetVersion})`,
       `   Merkle Root:${trace.trainingDataset.merkleRoot || 'Unlinked'}`,
       '',
-      '4. Who Approved This AI?',
-      `   Photo Uploader: ${trace.attribution.datasetContributor}`,
-      `   AI Approver:    ${trace.attribution.modelContributor}`,
+      '4. Cryptographic Attribution:',
+      `   Dataset Contributor: ${trace.attribution.datasetContributor}`,
+      `   Model Approver:      ${trace.attribution.modelContributor}`,
       '====================================================',
     ].join('\n')
 
@@ -250,7 +250,7 @@ export default function LineageDrawer({ inference, onClose }) {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `trustmesh-safety-pass-${trace.inferenceId}.txt`
+    link.download = `trustmesh-provenance-${trace.inferenceId}.txt`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
@@ -270,7 +270,7 @@ export default function LineageDrawer({ inference, onClose }) {
       <aside
         role="dialog"
         aria-modal="true"
-        aria-label="AI Proof Card"
+        aria-label="Cryptographic Provenance Trace"
         className="relative z-10 w-full max-w-lg h-full overflow-y-auto bg-[#e4eff0]/95 backdrop-blur-xl border-l border-white/60 shadow-[-16px_0_48px_rgba(35,68,70,0.2)] p-6 flex flex-col"
       >
         {/* Drawer Header */}
@@ -281,20 +281,20 @@ export default function LineageDrawer({ inference, onClose }) {
                 #{inference.id}
               </span>
               {trace.offline && (
-                <StatusBadge status="PENDING" label="OFFLINE PREVIEW" />
+                <StatusBadge status="FLAGGED" label="TRACE UNAVAILABLE" />
               )}
             </div>
             <h5 className="mt-1 font-heading font-bold text-[#132a2c]">
-              AI Proof Card
+              Cryptographic Provenance Trace
             </h5>
             <p className="mt-0.5 text-sm text-[#24484b]">
-              Simple 4-step proof checking this prediction back to the original training photos
+              4-step verification chain linking prediction to model artifact, training dataset, and approver
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close AI Proof Card"
+            aria-label="Close Provenance Trace"
             className="clay-button inline-flex h-8 w-8 items-center justify-center rounded-2xl text-[#132a2c]"
           >
             <X className="h-4 w-4" />
@@ -303,7 +303,7 @@ export default function LineageDrawer({ inference, onClose }) {
 
         {isLoading && (
           <div className="mb-4 text-sm text-[#24484b] font-mono">
-            Loading 4-step AI Proof Card…
+            Loading cryptographic provenance trace…
           </div>
         )}
 
@@ -315,17 +315,17 @@ export default function LineageDrawer({ inference, onClose }) {
             className="absolute left-[13px] top-4 bottom-8 w-px bg-[#659da0]/50"
           />
 
-          {/* Step 1: What the AI Predicted */}
+          {/* Step 1: Inference Event */}
           <TimelineStep
             icon={Activity}
-            title="What the AI Predicted"
+            title="Inference Event"
             stepNumber={1}
             accent={infAccent}
           >
             <div className="flex items-center justify-between gap-2">
               <div>
                 <span className="text-sm text-[#24484b] block">
-                  AI Answer
+                  Predicted Output
                 </span>
                 <span className="text-base font-bold text-[#132a2c]">
                   {trace.inferenceEvent.predictionLabel}
@@ -337,7 +337,7 @@ export default function LineageDrawer({ inference, onClose }) {
             <div className="grid grid-cols-2 gap-3 text-sm pt-1">
               <div>
                 <span className="text-sm text-[#24484b] block">
-                  How Sure Was It?
+                  Confidence Score
                 </span>
                 <span className="font-mono font-bold text-[#132a2c]">
                   {(trace.inferenceEvent.confidenceScore * 100).toFixed(1)}%
@@ -345,7 +345,7 @@ export default function LineageDrawer({ inference, onClose }) {
               </div>
               <div>
                 <span className="text-sm text-[#24484b] block">
-                  Ran On Computer
+                  Execution Host
                 </span>
                 <span className="font-mono font-bold text-[#132a2c]">
                   {trace.inferenceEvent.executionHost}
@@ -359,15 +359,15 @@ export default function LineageDrawer({ inference, onClose }) {
 
             {trace.inferenceEvent.note && (
               <p className="text-sm text-[#7A3E06] bg-[#FBE6C2] border border-[#E6B265] rounded-xl px-3 py-2 font-bold italic">
-                Weather or lighting changed — needs a quick look, nobody hacked the AI.
+                Statistical input/confidence drift detected — non-malicious environment shift.
               </p>
             )}
           </TimelineStep>
 
-          {/* Step 2: Is the AI File Original? */}
+          {/* Step 2: Model Artifact Integrity */}
           <TimelineStep
             icon={Box}
-            title="Is the AI File Original?"
+            title="Model Artifact Integrity"
             stepNumber={2}
             accent={modelAccent}
           >
@@ -385,18 +385,18 @@ export default function LineageDrawer({ inference, onClose }) {
 
             <div className="space-y-2 text-sm pt-1">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[#24484b]">Original File ID</span>
+                <span className="text-[#24484b]">Registered SHA-256</span>
                 <div className="flex items-center gap-1.5 font-mono font-bold text-[#132a2c]">
                   <span>{truncateHash(trace.modelArtifact.expectedSha256)}</span>
                   <CopyHashButton
                     value={trace.modelArtifact.expectedSha256}
-                    label="Copy original AI file fingerprint"
+                    label="Copy registered model SHA-256"
                   />
                 </div>
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[#24484b]">Live File ID</span>
+                <span className="text-[#24484b]">Observed Runtime SHA-256</span>
                 <div className="flex items-center gap-1.5 font-mono">
                   <span
                     className={
@@ -409,7 +409,7 @@ export default function LineageDrawer({ inference, onClose }) {
                   </span>
                   <CopyHashButton
                     value={trace.modelArtifact.runtimeSha256}
-                    label="Copy live AI file fingerprint"
+                    label="Copy observed runtime SHA-256"
                   />
                 </div>
               </div>
@@ -420,31 +420,31 @@ export default function LineageDrawer({ inference, onClose }) {
                 <>
                   <ShieldCheck className="h-4 w-4 text-[#134E3A] stroke-[2]" />
                   <span className="text-[#134E3A] font-bold">
-                    Yes! The live AI file matches the original saved file.
+                    Verified — observed artifact SHA-256 matches registered baseline.
                   </span>
                 </>
               ) : (
                 <>
                   <ShieldAlert className="h-4 w-4 text-[#8F2220] stroke-[2]" />
                   <span className="text-[#8F2220] font-bold">
-                    Warning! The live AI file was changed or swapped!
+                    Integrity Mismatch — runtime artifact fingerprint differs from registered baseline.
                   </span>
                 </>
               )}
             </div>
           </TimelineStep>
 
-          {/* Step 3: Are the Training Photos Original? */}
+          {/* Step 3: Training Dataset Integrity */}
           <TimelineStep
             icon={Database}
-            title="Are the Training Photos Original?"
+            title="Training Dataset Integrity"
             stepNumber={3}
             accent="slate"
           >
             <div className="flex items-center justify-between gap-2 text-sm">
               <div>
                 <span className="text-sm text-[#24484b] block">
-                  Photo Folder
+                  Dataset Name
                 </span>
                 <span className="text-base font-bold text-[#132a2c]">
                   {trace.trainingDataset.datasetName}
@@ -456,28 +456,28 @@ export default function LineageDrawer({ inference, onClose }) {
             </div>
 
             <div className="flex items-center justify-between gap-2 text-sm pt-1">
-              <span className="text-[#24484b]">Folder Fingerprint</span>
+              <span className="text-[#24484b]">Merkle Root</span>
               <div className="flex items-center gap-1.5 font-mono font-bold text-[#132a2c]">
                 <span>{truncateHash(trace.trainingDataset.merkleRoot)}</span>
                 <CopyHashButton
                   value={trace.trainingDataset.merkleRoot}
-                  label="Copy folder fingerprint"
+                  label="Copy dataset Merkle root"
                 />
               </div>
             </div>
           </TimelineStep>
 
-          {/* Step 4: Who Approved This AI? */}
+          {/* Step 4: Cryptographic Attribution */}
           <TimelineStep
             icon={UserCheck}
-            title="Who Approved This AI?"
+            title="Cryptographic Attribution"
             stepNumber={4}
             accent="slate"
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
               <div className="rounded-xl bg-[#e6f2f3]/80 border border-white/65 p-3">
                 <span className="text-sm text-[#24484b] block">
-                  Photo Uploader
+                  Dataset Contributor
                 </span>
                 <span className="mt-1 block font-mono font-bold text-[#132a2c] truncate">
                   {trace.attribution.datasetContributor}
@@ -485,7 +485,7 @@ export default function LineageDrawer({ inference, onClose }) {
               </div>
               <div className="rounded-xl bg-[#e6f2f3]/80 border border-white/65 p-3">
                 <span className="text-sm text-[#24484b] block">
-                  Approved By
+                  Model Approver
                 </span>
                 <span className="mt-1 block font-mono font-bold text-[#132a2c] truncate">
                   {trace.attribution.modelContributor}
@@ -495,7 +495,7 @@ export default function LineageDrawer({ inference, onClose }) {
           </TimelineStep>
         </div>
 
-        {/* Download Safety Pass Action */}
+        {/* Download Provenance Certificate Action */}
         <div className="pt-5 mt-5 border-t border-[#132a2c]/12">
           <button
             type="button"
@@ -503,7 +503,7 @@ export default function LineageDrawer({ inference, onClose }) {
             className="clay-pill w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1D6B52] hover:bg-[#175742] border border-[#56A88C]/50 px-4 py-3 text-sm font-bold text-white transition-all"
           >
             <Download className="h-4 w-4 stroke-[2]" />
-            <span>Download Safety Pass</span>
+            <span>Download Provenance Certificate</span>
           </button>
         </div>
       </aside>

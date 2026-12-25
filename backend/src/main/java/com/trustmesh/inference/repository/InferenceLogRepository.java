@@ -24,6 +24,11 @@ public interface InferenceLogRepository extends JpaRepository<InferenceLog, Long
             VerificationStatus verificationStatus
     );
 
+    List<InferenceLog> findByOrgIdAndModelVersionIdOrderByTimestampDesc(
+            Long orgId,
+            Long modelVersionId
+    );
+
     long countByOrgId(Long orgId);
 
     long countByOrgIdAndVerificationStatus(Long orgId, VerificationStatus verificationStatus);

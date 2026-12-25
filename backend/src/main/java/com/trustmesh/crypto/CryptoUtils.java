@@ -2,7 +2,12 @@ package com.trustmesh.crypto;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.DigestInputStream;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -40,6 +45,27 @@ public final class CryptoUtils {
             return HEX.formatHex(hashBytes);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 algorithm unavailable", e);
+        }
+    }
+
+    public static String sha256(InputStream inputStream) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[8192];
+            try (DigestInputStream dis = new DigestInputStream(inputStream, digest)) {
+                while (dis.read(buffer) != -1) {
+                    // Digest updated while streaming
+                }
+            }
+            return HEX.formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", e);
+        }
+    }
+
+    public static String sha256(Path filePath) throws IOException {
+        try (InputStream in = Files.newInputStream(filePath)) {
+            return sha256(in);
         }
     }
 
